@@ -33,6 +33,7 @@ import {
 	saveTool,
 	saveToolStyle,
 } from "@/editor/persistence";
+import { hasEditorContent, resetEditorDoc, type EditorDoc } from "@/editor/reset";
 import {
 	DEFAULT_TOOL_STYLE,
 	REDACT_STRENGTHS,
@@ -162,17 +163,14 @@ function mergeEditing(annotations: Annotation[], editing: EditingText | null) {
 	return annotations.map((item) => (item.id === editing.annotation.id ? editing.annotation : item));
 }
 
-/** Crops, marks and stitches form one undo history; source pixels stay intact. */
-type EditorDoc = { annotations: Annotation[]; stitch: Stitch; crop: Rect | null };
-
-function createDoc(pieces: StitchPiece[] = []): EditorDoc {
-	return { annotations: [], stitch: { pieces, settings: loadStitchSettings() }, crop: null };
-}
-
 let pieceCounter = 0;
 function createPieceId() {
 	pieceCounter += 1;
 	return `piece-${Date.now().toString(36)}-${pieceCounter}`;
+}
+
+function createDoc(pieces: StitchPiece[] = []): EditorDoc {
+	return { annotations: [], stitch: { pieces, settings: loadStitchSettings() }, crop: null };
 }
 
 async function sourceToPngBlob(source: SourceImage, fallback: Blob | null) {
@@ -911,6 +909,33 @@ export function Editor() {
 		[addImportedBytes, importErrorDetail, runImport, showToast],
 	);
 
+	// ── Reset ─────────────────────────────────────────────────────────────────
+	// One click empties the document and returns to the empty editor. The reset
+	// joins the undo history, so ⌘Z brings everything back; the confirmation
+	// dialog only guards the click, not the undo.
+	const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+
+	const resetDocument = useCallback(() => {
+		finishText();
+		cancelCrop();
+		setSelectedId(null);
+		setOcrOpen(false);
+		const nextDoc = resetEditorDoc(docRef.current);
+		docRef.current = nextDoc;
+		editableStitchRef.current = nextDoc.stitch;
+		setHistory((history) => pushHistory(history, nextDoc));
+	}, [cancelCrop, finishText]);
+
+	const requestReset = useCallback(() => {
+		if (hasEditorContent(docRef.current)) setConfirmResetOpen(true);
+		else resetDocument();
+	}, [resetDocument]);
+
+	const confirmReset = useCallback(() => {
+		setConfirmResetOpen(false);
+		resetDocument();
+	}, [resetDocument]);
+
 	const movePiece = useCallback(
 		(id: string, delta: -1 | 1) => {
 			const current = editableStitchRef.current;
@@ -1031,12 +1056,15 @@ export function Editor() {
 					return;
 				}
 				event.preventDefault();
-				if (cropActive) cancelCrop();
+				if (confirmResetOpen) setConfirmResetOpen(false);
+				else if (cropActive) cancelCrop();
 				else if (ocrOpen) setOcrOpen(false);
 				else if (selectedId) setSelectedId(null);
 				else window.close();
 				return;
 			}
+			// The reset confirmation owns the keyboard until it is answered.
+			if (confirmResetOpen) return;
 			if (isEditableTarget(event.target)) return;
 			if (cropActive && event.key === "Enter" && !mod) {
 				event.preventDefault();
@@ -1169,6 +1197,7 @@ export function Editor() {
 		cancelCrop,
 		captureForStitch,
 		commit,
+		confirmResetOpen,
 		copyCloses,
 		copyImage,
 		cropActive,
@@ -1243,6 +1272,7 @@ export function Editor() {
 				onStitch={() => void captureForStitch()}
 				onPasteFromClipboard={pasteFromClipboard}
 				onImportFromFile={importFromFile}
+				onReset={requestReset}
 				styleBar={styleBarFloats ? null : contextBar}
 				styleBarProbes={styleBarProbes}
 				onStyleBarModeChange={setStyleBarMode}
@@ -1340,6 +1370,40 @@ export function Editor() {
 				)}
 			</div>
 			{toast && <Toast toast={toast} />}
+			{confirmResetOpen && (
+				<div
+					className="absolute inset-0 z-40 flex items-center justify-center bg-black/40 px-6"
+					onClick={() => setConfirmResetOpen(false)}
+				>
+					<div
+						role="alertdialog"
+						aria-modal="true"
+						aria-label={t("reset.title")}
+						className="qs-no-drag w-full max-w-sm rounded-[16px] border border-[var(--qs-border)] bg-[var(--qs-panel-raised)] px-6 py-5 shadow-[0_12px_36px_rgba(0,0,0,0.3)]"
+						onClick={(event) => event.stopPropagation()}
+					>
+						<p className="text-[15px] font-semibold">{t("reset.title")}</p>
+						<p className="mt-1.5 text-[12px] leading-[1.5] text-[var(--qs-text-3)]">{t("reset.detail")}</p>
+						<div className="mt-4 flex items-center justify-end gap-2">
+							<button
+								type="button"
+								onClick={() => setConfirmResetOpen(false)}
+								className="flex h-8 items-center rounded-[8px] border border-[var(--qs-border)] bg-[var(--qs-field)] px-3.5 text-[12px] font-medium text-[var(--qs-text)] transition-colors hover:border-[var(--qs-border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--qs-select)]"
+							>
+								{t("reset.cancel")}
+							</button>
+							<button
+								type="button"
+								autoFocus
+								onClick={confirmReset}
+								className="flex h-8 items-center rounded-[8px] bg-[var(--qs-danger)] px-3.5 text-[12px] font-semibold text-white transition-opacity duration-100 hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--qs-select)]"
+							>
+								{t("reset.confirm")}
+							</button>
+						</div>
+					</div>
+				</div>
+			)}
 		</div>
 	);
 }

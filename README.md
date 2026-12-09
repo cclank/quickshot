@@ -106,6 +106,7 @@ Ten tools, each on a single key: **select, rectangle, ellipse, arrow, line, pen,
 ### Stitch
 
 - Press **Stitch** (`Mod+Shift+A`) in the editor to take another capture and join it to the current one. The toolbar's **Paste from Clipboard** and **Import from File** buttons, pasting (`Mod+V`) or dropping an image adds it too. Bitmap-only clipboards (like a browser's "Copy Image") work as well; in the empty editor an import becomes the first image.
+- The **Clear Canvas** toolbar button returns to the empty editor in one click, removing the image, all annotations, the crop and the stitched pieces. With content it asks for confirmation first; the reset itself stays undoable (`⌘Z`), and pinned screenshots are untouched.
 - Arrange the captures vertically, horizontally or in a grid, with adjustable spacing and alignment. Reorder or remove any capture.
 - Annotations move with the capture they were drawn on, and every change can be undone. Beautify, export, pin and text extraction work on the stitched image.
 

@@ -12,6 +12,7 @@ import {
 	Pin,
 	Redo2,
 	ScanText,
+	Trash2,
 	Undo2,
 	X,
 } from "lucide-react";
@@ -47,6 +48,8 @@ type ToolbarProps = {
 	onPasteFromClipboard: () => void;
 	/** Picks an image file, converts it to PNG and adds it like a stitch piece. */
 	onImportFromFile: () => void;
+	/** Empties the document; with content it asks for confirmation first. */
+	onReset: () => void;
 	cropActive: boolean;
 	onCrop: () => void;
 	/** The current tool's style controls, shown next to the tools when they fit. */
@@ -84,6 +87,7 @@ export const Toolbar = memo(function Toolbar({
 	onStitch,
 	onPasteFromClipboard,
 	onImportFromFile,
+	onReset,
 	cropActive,
 	onCrop,
 	styleBar,
@@ -287,6 +291,10 @@ export const Toolbar = memo(function Toolbar({
 					{t("action.copy")}
 					<Tooltip label={copyCloses ? t("action.copyAndClose") : t("action.copyImage")} shortcut={keys("copy")} />
 				</button>
+				<Divider />
+				<IconButton label={t("action.resetCanvas")} onClick={onReset}>
+					<Trash2 size={16} strokeWidth={1.75} />
+				</IconButton>
 				<Divider />
 				<IconButton
 					label={inspectorOpen ? t("action.inspectorHide") : t("action.inspectorShow")}
