@@ -44,6 +44,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
 		ipcRenderer.invoke("quick-save-screenshot-final", pngData),
 	copyToClipboard: (pngData: Uint8Array) =>
 		ipcRenderer.invoke("copy-to-clipboard", pngData),
+	importImageFromClipboard: () =>
+		ipcRenderer.invoke("import-image-from-clipboard"),
+	importImageFromFile: () => ipcRenderer.invoke("import-image-from-file"),
 	pinScreenshot: (pngData: ArrayBuffer | Uint8Array) =>
 		ipcRenderer.invoke("pin-screenshot", pngData),
 	getPinnedScreenshot: () => ipcRenderer.invoke("get-pinned-screenshot"),
@@ -118,6 +121,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
 			ipcRenderer.invoke("settings-set-tray-click-captures", enabled),
 		setOverlayStyledCopy: (enabled: boolean) =>
 			ipcRenderer.invoke("settings-set-overlay-styled-copy", enabled),
+		setEditorMenuEntry: (enabled: boolean) =>
+			ipcRenderer.invoke("settings-set-editor-menu-entry", enabled),
 		setLaunchAtLogin: (enabled: boolean) => ipcRenderer.invoke("settings-set-launch-at-login", enabled),
 		checkUpdate: () => ipcRenderer.invoke("settings-check-update"),
 		installUpdate: () => ipcRenderer.invoke("settings-install-update"),

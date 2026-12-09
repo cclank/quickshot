@@ -9,11 +9,11 @@ const electronDistRoot = path.join(projectRoot, "dist-electron");
 // Budgets leave headroom over the current build so regressions stand out.
 const limits = {
 	// Includes editor crop and viewport controls, with no new runtime dependencies.
-	rendererBytes: 380_000,
+	rendererBytes: 392_000,
 	rendererGzipBytes: 120_000,
-	mainBytes: 140_000,
+	mainBytes: 144_000,
 	preloadBytes: 5_000,
-	cssBytes: 42_000,
+	cssBytes: 44_000,
 	distBytes: 19_000_000,
 	thumbnailBytes: 160_000,
 };

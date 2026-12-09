@@ -128,6 +128,7 @@
 				lastQuickSaveByteLength: 0,
 				lastQuickSaveWidth: 0,
 				lastQuickSaveHeight: 0,
+				importCallCount: 0,
 			};
 			document.documentElement.dataset.previewFixtureReady = "true";
 			document.documentElement.dataset.pinCallCount = "0";
@@ -225,6 +226,19 @@
 				},
 				copyTextToClipboard: async () => ({ success: true }),
 				copyToClipboard: async () => ({ success: true }),
+				// Clipboard/file imports hand back the fixture image; ?emptyClipboard=1
+				// reports an empty clipboard so the failure toast can be checked.
+				importImageFromClipboard: async () => {
+					window.__quickshotPreviewFixture.importCallCount += 1;
+					document.documentElement.dataset.importCallCount = String(window.__quickshotPreviewFixture.importCallCount);
+					if (fixtureParameters.has("emptyClipboard")) return { success: false, code: "clipboard-empty" };
+					return { success: true, imageBytes: await getScreenshotBytes() };
+				},
+				importImageFromFile: async () => {
+					window.__quickshotPreviewFixture.importCallCount += 1;
+					document.documentElement.dataset.importCallCount = String(window.__quickshotPreviewFixture.importCallCount);
+					return { success: true, imageBytes: await getScreenshotBytes() };
+				},
 				pinScreenshot: async (pngData) => {
 					const bytes = new Uint8Array(pngData);
 					window.__quickshotPreviewFixture.pinCallCount += 1;

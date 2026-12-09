@@ -77,6 +77,7 @@ Get them from the [latest release](https://github.com/cclank/quickshot/releases/
 - **System selection** (optional on macOS, via the tray menu → Selection Style): the native crosshair, including `Space` to capture a single window.
 - The selection's **Copy** button uses your saved background, frame, shadow and watermark, then closes the overlay. **Styled Quick Copies** is on by default; turn it off in Settings to copy the original capture. Clicking a detected window still opens the editor. **Double-Click Copies Only** makes double-clicking a selection copy it directly and is off by default. Opening the editor leaves your clipboard unchanged, and copying from the editor exports your current annotations and style.
 - On macOS, turn off **Left-Click Tray Captures** in Settings to open the menu without starting a capture. The menu's capture item and keyboard shortcut remain available, including when using menu-bar managers such as Bartender or Ice.
+- Turn on **Show Main Editor in the Tray Menu** in Settings and the tray menu gains a **Main Editor** entry: it opens the editor straight away, loading the clipboard image if there is one, or an empty editor where **Paste Image** and **Import Image** bring the first picture in — no capture needed.
 - On multi-display setups, selection follows the pointer's display. The overlay refreshes its position before appearing; disconnecting that display or changing its resolution during preparation cancels the stale capture so its pixels cannot be stretched onto another screen.
 - The editor window is kept warm in the background. After ten minutes without a capture, hidden helper windows are released to save memory and rebuilt when needed.
 
@@ -104,7 +105,7 @@ Ten tools, each on a single key: **select, rectangle, ellipse, arrow, line, pen,
 
 ### Stitch
 
-- Press **Stitch** (`Mod+Shift+A`) in the editor to take another capture and join it to the current one. Pasting or dropping an image adds it too.
+- Press **Stitch** (`Mod+Shift+A`) in the editor to take another capture and join it to the current one. The toolbar's **Paste from Clipboard** and **Import from File** buttons, pasting (`Mod+V`) or dropping an image adds it too. Bitmap-only clipboards (like a browser's "Copy Image") work as well; in the empty editor an import becomes the first image.
 - Arrange the captures vertically, horizontally or in a grid, with adjustable spacing and alignment. Reorder or remove any capture.
 - Annotations move with the capture they were drawn on, and every change can be undone. Beautify, export, pin and text extraction work on the stitched image.
 

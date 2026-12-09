@@ -35,6 +35,17 @@ describe("normalizeAppSettings", () => {
 		expect(normalizeAppSettings({ overlayStyledCopy: "yes" }).overlayStyledCopy).toBe(true);
 	});
 
+	it("keeps the main editor tray entry off by default", () => {
+		expect(DEFAULT_APP_SETTINGS.showEditorMenuEntry).toBe(false);
+		expect(normalizeAppSettings({}).showEditorMenuEntry).toBe(false);
+	});
+
+	it("keeps an explicit main-editor choice and rejects anything else", () => {
+		expect(normalizeAppSettings({ showEditorMenuEntry: true }).showEditorMenuEntry).toBe(true);
+		expect(normalizeAppSettings({ showEditorMenuEntry: false }).showEditorMenuEntry).toBe(false);
+		expect(normalizeAppSettings({ showEditorMenuEntry: "yes" }).showEditorMenuEntry).toBe(false);
+	});
+
 	it("falls back to the defaults for a broken settings file", () => {
 		expect(normalizeAppSettings(null)).toEqual(DEFAULT_APP_SETTINGS);
 		expect(normalizeAppSettings("junk")).toEqual(DEFAULT_APP_SETTINGS);

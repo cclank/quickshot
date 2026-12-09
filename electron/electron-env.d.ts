@@ -39,6 +39,7 @@ interface SettingsState {
 	overlayDoubleClickCopy: boolean;
 	trayClickCaptures: boolean;
 	overlayStyledCopy: boolean;
+	showEditorMenuEntry: boolean;
 	launchAtLogin: boolean;
 	launchAtLoginAvailable: boolean;
 	update: {
@@ -76,6 +77,20 @@ interface DetectedWindow {
 	app: string;
 	title: string;
 }
+
+/** An image handed to the editor from the clipboard or a file. */
+type EditorImportResult =
+	| { success: true; imageBytes: Uint8Array }
+	| {
+			success: false;
+			canceled?: boolean;
+			code?:
+				| "untrusted-sender"
+				| "clipboard-empty"
+				| "unreadable-image"
+				| "unsupported-image";
+			error?: string;
+	  };
 
 interface Window {
 	electronAPI: {
@@ -147,6 +162,10 @@ interface Window {
 		copyToClipboard: (
 			pngData: Uint8Array,
 		) => Promise<{ success: boolean; error?: string }>;
+		/** Pastes the clipboard bitmap into the editor, if there is one. */
+		importImageFromClipboard: () => Promise<EditorImportResult>;
+		/** Asks for an image file, converts it to PNG and hands it to the editor. */
+		importImageFromFile: () => Promise<EditorImportResult>;
 		pinScreenshot: (
 			pngData: ArrayBuffer | Uint8Array,
 		) => Promise<
@@ -272,6 +291,7 @@ interface Window {
 			setOverlayDoubleClickCopy: (enabled: boolean) => Promise<{ success: boolean; state?: SettingsState }>;
 			setTrayClickCaptures: (enabled: boolean) => Promise<{ success: boolean; state?: SettingsState }>;
 			setOverlayStyledCopy: (enabled: boolean) => Promise<{ success: boolean; state?: SettingsState }>;
+			setEditorMenuEntry: (enabled: boolean) => Promise<{ success: boolean; state?: SettingsState }>;
 			setLaunchAtLogin: (enabled: boolean) => Promise<{ success: boolean; state?: SettingsState }>;
 			checkUpdate: () => Promise<{ success: boolean; state?: SettingsState }>;
 			installUpdate: () => Promise<{ success: boolean }>;

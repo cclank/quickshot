@@ -573,6 +573,20 @@ export function Settings() {
 							}
 						/>
 					</Row>
+					<Row
+						label={t("settings.mainEditorEntry")}
+						detail={
+							<p className="mt-1 text-[11.5px] text-[var(--qs-text-3)]">{t("settings.mainEditorEntryHint")}</p>
+						}
+					>
+						<Switch
+							checked={state.showEditorMenuEntry}
+							label={t("settings.mainEditorEntry")}
+							onChange={(enabled) =>
+								void api?.setEditorMenuEntry(enabled).then((result) => result.state && setState(result.state))
+							}
+						/>
+					</Row>
 					{state.launchAtLoginAvailable && (
 						<Row label={t("settings.launchAtLogin")}>
 							<Switch

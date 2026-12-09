@@ -2309,6 +2309,89 @@ function openPreviewForImage(imageBuffer: Buffer): boolean {
 	return true;
 }
 
+/**
+ * Opens the editor with no image yet: its paste and import actions bring the
+ * first picture in. Without a capture session the renderer keeps the window
+ * open on its empty state, so nothing here waits for a session handshake.
+ */
+function openEmptyEditor(): boolean {
+	if (capturePhase !== "idle") return false;
+	clearIdleRecycleTimer();
+	const warmWindow = takeSparePreviewWindow();
+	let previewWindow: BrowserWindow;
+	try {
+		previewWindow = warmWindow ?? createPreviewWindow(getCaptureDisplay());
+	} catch (error) {
+		writeDiagnostic("empty-editor-create-failed", {
+			error: serializeError(error),
+		});
+		return false;
+	}
+	previewWindow.on("closed", () => {
+		if (screenshotPreviewWindow === previewWindow) {
+			abortActiveOcr("preview-closed");
+			screenshotPreviewWindow = null;
+		}
+	});
+	previewWindow.webContents.on("did-fail-load", (_event, _code, _description, _url, isMainFrame) => {
+		if (isMainFrame && !previewWindow.isDestroyed()) {
+			writeDiagnostic("preview-load-failed", {
+				empty: true,
+				code: _code,
+				description: _description,
+			});
+			previewWindow.destroy();
+		}
+	});
+	previewWindow.webContents.on("render-process-gone", () => {
+		writeDiagnostic("preview-render-process-gone", { empty: true });
+		if (!previewWindow.isDestroyed()) previewWindow.destroy();
+	});
+	previewWindow.on("unresponsive", () => {
+		writeDiagnostic("preview-unresponsive", { empty: true });
+		if (!previewWindow.isDestroyed()) previewWindow.destroy();
+	});
+
+	const replacedEditor = screenshotPreviewWindow;
+	screenshotPreviewWindow = previewWindow;
+	if (replacedEditor && replacedEditor !== previewWindow && !replacedEditor.isDestroyed()) replacedEditor.close();
+	if (warmWindow) {
+		presentPreviewWindow(previewWindow);
+	} else {
+		previewWindow.once("ready-to-show", () => {
+			if (!previewWindow.isDestroyed()) presentPreviewWindow(previewWindow);
+		});
+		loadWindow(previewWindow, "screenshot-preview");
+	}
+	writeDiagnostic("empty-editor-created", { warm: Boolean(warmWindow) });
+	return true;
+}
+
+/** The tray's Main Editor entry: reuse the open editor, else the clipboard image, else an empty editor. */
+async function openMainEditor(reason: string) {
+	if (capturePhase !== "idle") {
+		writeDiagnostic("main-editor-open-skipped", { reason, phase: capturePhase });
+		return;
+	}
+	if (screenshotPreviewWindow && !screenshotPreviewWindow.isDestroyed()) {
+		presentPreviewWindow(screenshotPreviewWindow);
+		return;
+	}
+	const clipboardImage = clipboard.readImage();
+	if (!clipboardImage.isEmpty()) {
+		const pngBuffer = clipboardImage.toPNG();
+		if (isValidCapturePngPayload(pngBuffer) && openPreviewForImage(pngBuffer)) {
+			writeDiagnostic("main-editor-opened-from-clipboard", { reason });
+			return;
+		}
+		writeDiagnostic("main-editor-clipboard-rejected", {
+			reason,
+			bytes: pngBuffer.byteLength,
+		});
+	}
+	openEmptyEditor();
+}
+
 function refreshTrayMenu() {
 	if (!tray) return;
 
@@ -2332,6 +2415,14 @@ function refreshTrayMenu() {
 						accelerator: appSettings.shortcuts.scrollCapture ?? undefined,
 						registerAccelerator: false,
 						click: () => requestCaptureFromUser("tray-scroll", { scroll: true }),
+					},
+				]
+			: []),
+		...(appSettings.showEditorMenuEntry
+			? [
+					{
+						label: mt("tray.mainEditor"),
+						click: () => void openMainEditor("tray-menu"),
 					},
 				]
 			: []),
@@ -2542,6 +2633,14 @@ async function setOverlayStyledCopy(enabled: boolean) {
 	if (appSettings.overlayStyledCopy === enabled) return;
 	appSettings = { ...appSettings, overlayStyledCopy: enabled };
 	writeDiagnostic("overlay-styled-copy-changed", { enabled });
+	await persistAppSettings();
+}
+
+async function setEditorMenuEntry(enabled: boolean) {
+	if (appSettings.showEditorMenuEntry === enabled) return;
+	appSettings = { ...appSettings, showEditorMenuEntry: enabled };
+	refreshTrayMenu();
+	writeDiagnostic("editor-menu-entry-changed", { enabled });
 	await persistAppSettings();
 }
 
@@ -2813,6 +2912,7 @@ function settingsState() {
 		overlayDoubleClickCopy: appSettings.overlayDoubleClickCopy,
 		trayClickCaptures: appSettings.trayClickCaptures,
 		overlayStyledCopy: appSettings.overlayStyledCopy,
+		showEditorMenuEntry: appSettings.showEditorMenuEntry,
 		launchAtLogin: app.getLoginItemSettings().openAtLogin,
 		launchAtLoginAvailable: app.isPackaged && process.platform !== "linux",
 		update: {
@@ -4199,6 +4299,12 @@ function registerIpcHandlers() {
 		return { success: true, state: settingsState() };
 	});
 
+	ipcMain.handle("settings-set-editor-menu-entry", async (event, enabled: unknown) => {
+		if (!isTrustedWindowSender(event, settingsWindow) || typeof enabled !== "boolean") return { success: false };
+		await setEditorMenuEntry(enabled);
+		return { success: true, state: settingsState() };
+	});
+
 	ipcMain.handle("settings-check-update", async (event) => {
 		if (!isTrustedWindowSender(event, settingsWindow) || !updater) return { success: false };
 		await updater.check(true);
@@ -4574,6 +4680,64 @@ function registerIpcHandlers() {
 			}
 		},
 	);
+
+	// Editor imports: the clipboard yields its bitmap (if any); files go through
+	// an open dialog. Both convert to PNG and reuse the capture payload limits.
+	ipcMain.handle("import-image-from-clipboard", (event) => {
+		if (
+			!isTrustedWindowSender(event, screenshotPreviewWindow) ||
+			capturePhase !== "idle"
+		) {
+			return { success: false as const, code: "untrusted-sender" as const };
+		}
+		const clipboardImage = clipboard.readImage();
+		if (clipboardImage.isEmpty()) {
+			return { success: false as const, code: "clipboard-empty" as const };
+		}
+		const pngBuffer = clipboardImage.toPNG();
+		if (!isValidCapturePngPayload(pngBuffer)) {
+			writeDiagnostic("import-clipboard-rejected", { bytes: pngBuffer.byteLength });
+			return { success: false as const, code: "unsupported-image" as const };
+		}
+		writeDiagnostic("import-clipboard-accepted", { bytes: pngBuffer.byteLength });
+		return { success: true as const, imageBytes: toIpcPngBytes(pngBuffer) };
+	});
+
+	ipcMain.handle("import-image-from-file", async (event) => {
+		const editor = screenshotPreviewWindow;
+		if (
+			!editor ||
+			editor.isDestroyed() ||
+			!isTrustedWindowSender(event, editor) ||
+			capturePhase !== "idle"
+		) {
+			return { success: false as const, code: "untrusted-sender" as const };
+		}
+		const chosen = await dialog.showOpenDialog(editor, {
+			title: mt("dialog.importTitle"),
+			filters: [
+				{
+					name: mt("dialog.importFilter"),
+					extensions: ["png", "jpg", "jpeg", "webp", "gif", "bmp"],
+				},
+			],
+			properties: ["openFile"],
+		});
+		if (chosen.canceled || chosen.filePaths.length === 0) {
+			return { success: false as const, canceled: true as const };
+		}
+		const imported = nativeImage.createFromPath(chosen.filePaths[0]);
+		if (imported.isEmpty()) {
+			return { success: false as const, code: "unreadable-image" as const };
+		}
+		const pngBuffer = imported.toPNG();
+		if (!isValidCapturePngPayload(pngBuffer)) {
+			writeDiagnostic("import-file-rejected", { bytes: pngBuffer.byteLength });
+			return { success: false as const, code: "unsupported-image" as const };
+		}
+		writeDiagnostic("import-file-accepted", { bytes: pngBuffer.byteLength });
+		return { success: true as const, imageBytes: toIpcPngBytes(pngBuffer) };
+	});
 
 	ipcMain.handle(
 		"pin-screenshot",

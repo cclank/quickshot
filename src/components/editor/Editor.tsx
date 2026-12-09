@@ -45,6 +45,7 @@ import { type AnnotationRenderEnv, drawAnnotations } from "@/editor/renderAnnota
 import { drawBackground, renderComposition } from "@/editor/renderComposition";
 import { applyStyleToAnnotation, styleFromAnnotation } from "@/editor/styleMapping";
 import type { Annotation, AnnotationKind, Rect, Tool } from "@/editor/types";
+import { ClipboardPaste, FolderOpen, Images } from "lucide-react";
 import { getAssetPath } from "@/lib/assetPath";
 import { resolveStyleDefaults } from "@/editor/styleDefaults";
 import { type StitchSettings, remapAnnotations } from "@/editor/stitch";
@@ -842,6 +843,74 @@ export function Editor() {
 		[cancelCrop, commitStitch, finishText, unit],
 	);
 
+	// ── Imports ───────────────────────────────────────────────────────────────
+	// Clipboard bitmaps and image files come in as stitch pieces; in the empty
+	// editor (no capture session) they become the first image instead.
+	const importBusyRef = useRef(false);
+
+	/** Maps a main-process import error code to the localized detail line. */
+	const importErrorDetail = useCallback((code?: string) => {
+		if (code === "clipboard-empty") return t("toast.importClipboardEmpty");
+		if (code === "unreadable-image") return t("toast.importUnreadable");
+		if (code === "unsupported-image") return t("toast.importUnsupported");
+		return t("toast.retry");
+	}, []);
+
+	/** Decodes imported PNG bytes and adds them like a stitched capture. */
+	const addImportedBytes = useCallback(
+		async (imageBytes: Uint8Array) => {
+			const url = URL.createObjectURL(createPngBlob(imageBytes));
+			const decoded = await decodeImageData(url);
+			addPiece(decoded, unit);
+		},
+		[addPiece, unit],
+	);
+
+	/** Runs one import at a time; imports work in the empty editor, where `runExport` bails. */
+	const runImport = useCallback(
+		(task: () => Promise<void>) => {
+			if (importBusyRef.current) return;
+			importBusyRef.current = true;
+			void (async () => {
+				try {
+					await task();
+				} catch (error) {
+					console.error("QuickShot editor failed to import the image", error);
+					showToast("error", t("toast.importFailed"), error instanceof Error ? error.message : undefined);
+				} finally {
+					importBusyRef.current = false;
+				}
+			})();
+		},
+		[showToast],
+	);
+
+	const pasteFromClipboard = useCallback(
+		() =>
+			runImport(async () => {
+				const result = await window.electronAPI.importImageFromClipboard();
+				if (!result.success) {
+					if (!result.canceled) showToast("error", t("toast.pasteFailed"), importErrorDetail(result.code));
+					return;
+				}
+				await addImportedBytes(result.imageBytes);
+			}),
+		[addImportedBytes, importErrorDetail, runImport, showToast],
+	);
+
+	const importFromFile = useCallback(
+		() =>
+			runImport(async () => {
+				const result = await window.electronAPI.importImageFromFile();
+				if (!result.success) {
+					if (!result.canceled) showToast("error", t("toast.importFailed"), importErrorDetail(result.code));
+					return;
+				}
+				await addImportedBytes(result.imageBytes);
+			}),
+		[addImportedBytes, importErrorDetail, runImport, showToast],
+	);
+
 	const movePiece = useCallback(
 		(id: string, delta: -1 | 1) => {
 			const current = editableStitchRef.current;
@@ -902,9 +971,9 @@ export function Editor() {
 		return () => unsubscribe?.();
 	}, [addPiece, showToast, unit]);
 
-	// Images pasted or dropped onto the editor are stitched in too.
+	// Images pasted or dropped onto the editor are stitched in too; in the
+	// empty editor the same events bring the first image in.
 	useEffect(() => {
-		if (!image) return;
 		const addFiles = async (files: File[]) => {
 			for (const file of files) {
 				const url = URL.createObjectURL(file);
@@ -919,7 +988,14 @@ export function Editor() {
 			[...(list ?? [])].filter((file) => file.type.startsWith("image/"));
 		const handlePaste = (event: ClipboardEvent) => {
 			if (isEditableTarget(event.target) || editingRef.current) return;
-			const files = imageFiles(event.clipboardData?.files);
+			// A bitmap paste (a copied image without a file) arrives as an item.
+			const files =
+				imageFiles(event.clipboardData?.files).length > 0
+					? imageFiles(event.clipboardData?.files)
+					: [...(event.clipboardData?.items ?? [])]
+							.filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+							.map((item) => item.getAsFile())
+							.filter((file): file is File => Boolean(file));
 			if (files.length === 0) return;
 			event.preventDefault();
 			void addFiles(files);
@@ -940,7 +1016,7 @@ export function Editor() {
 			window.removeEventListener("dragover", handleDragOver);
 			window.removeEventListener("drop", handleDrop);
 		};
-	}, [addPiece, image, unit]);
+	}, [addPiece, unit]);
 
 	// ── Keyboard ──────────────────────────────────────────────────────────────
 	useEffect(() => {
@@ -1165,11 +1241,13 @@ export function Editor() {
 				inspectorOpen={inspectorOpen}
 				onToggleInspector={toggleInspector}
 				onStitch={() => void captureForStitch()}
+				onPasteFromClipboard={pasteFromClipboard}
+				onImportFromFile={importFromFile}
 				styleBar={styleBarFloats ? null : contextBar}
 				styleBarProbes={styleBarProbes}
 				onStyleBarModeChange={setStyleBarMode}
 			/>
-			<div className="flex min-h-0 flex-1">
+			<div className="relative flex min-h-0 flex-1">
 				<Stage
 					ref={stageRef}
 					image={image}
@@ -1198,13 +1276,42 @@ export function Editor() {
 				>
 					{styleBarFloats && contextBar}
 				</Stage>
+				{!image && (
+					<div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-6">
+						<div className="qs-no-drag pointer-events-auto flex w-full max-w-sm flex-col items-center gap-4 rounded-[16px] border border-[var(--qs-border)] bg-[var(--qs-panel-raised)] px-8 py-7 text-center shadow-[0_8px_28px_rgba(0,0,0,0.18)]">
+							<Images size={36} strokeWidth={1.5} className="text-[var(--qs-text-3)]" />
+							<div>
+								<p className="text-[15px] font-semibold">{t("empty.title")}</p>
+								<p className="mt-1.5 text-[12px] leading-[1.5] text-[var(--qs-text-3)]">{t("empty.hint")}</p>
+							</div>
+							<div className="flex items-center gap-2">
+								<button
+									type="button"
+									onClick={pasteFromClipboard}
+									className="flex h-9 items-center gap-2 rounded-[9px] bg-[var(--qs-primary)] px-4 text-[13px] font-semibold text-[var(--qs-primary-text)] shadow-[0_1px_2px_rgba(0,0,0,0.16)] transition-[background-color] duration-100 hover:bg-[var(--qs-primary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--qs-select)]"
+								>
+									<ClipboardPaste size={15} strokeWidth={2} />
+									{t("empty.paste")}
+								</button>
+								<button
+									type="button"
+									onClick={importFromFile}
+									className="flex h-9 items-center gap-2 rounded-[9px] border border-[var(--qs-border)] bg-[var(--qs-field)] px-4 text-[13px] font-medium text-[var(--qs-text)] transition-colors hover:border-[var(--qs-border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--qs-select)]"
+								>
+									<FolderOpen size={15} strokeWidth={1.75} />
+									{t("empty.import")}
+								</button>
+							</div>
+						</div>
+					</div>
+				)}
 				<TextExtractionPanel
 					open={ocrOpen}
 					onClose={closeOcr}
 					onExtract={extractText}
 					onCopyText={copyText}
 				/>
-				{inspectorOpen && !cropActive && (
+				{inspectorOpen && image && !cropActive && (
 					<Inspector
 						settings={settings}
 						onChange={updateSettings}

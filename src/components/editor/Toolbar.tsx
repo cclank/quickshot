@@ -1,8 +1,10 @@
 import {
+	ClipboardPaste,
 	Copy,
 	Crop,
 	Download,
 	FolderDown,
+	FolderOpen,
 	ImagePlus,
 	Minus,
 	PanelRightClose,
@@ -41,6 +43,10 @@ type ToolbarProps = {
 	onToggleInspector: () => void;
 	/** Takes another capture and stitches it onto this one. */
 	onStitch: () => void;
+	/** Brings the clipboard bitmap in as a stitch piece, or the first image. */
+	onPasteFromClipboard: () => void;
+	/** Picks an image file, converts it to PNG and adds it like a stitch piece. */
+	onImportFromFile: () => void;
 	cropActive: boolean;
 	onCrop: () => void;
 	/** The current tool's style controls, shown next to the tools when they fit. */
@@ -76,6 +82,8 @@ export const Toolbar = memo(function Toolbar({
 	inspectorOpen,
 	onToggleInspector,
 	onStitch,
+	onPasteFromClipboard,
+	onImportFromFile,
 	cropActive,
 	onCrop,
 	styleBar,
@@ -210,6 +218,17 @@ export const Toolbar = memo(function Toolbar({
 			</div>
 
 			<div ref={trailingRef} className="ml-auto flex w-max shrink-0 items-center gap-0.5">
+				<IconButton
+					label={t("action.pasteFromClipboard")}
+					shortcut={formatShortcut("mod+v")}
+					onClick={onPasteFromClipboard}
+				>
+					<ClipboardPaste size={16} strokeWidth={1.75} />
+				</IconButton>
+				<IconButton label={t("action.importFromFile")} onClick={onImportFromFile}>
+					<FolderOpen size={16} strokeWidth={1.75} />
+				</IconButton>
+				<Divider />
 				<IconButton
 					data-quickshot-action="stitch"
 					label={t("action.stitch")}
