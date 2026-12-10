@@ -229,7 +229,11 @@ export const Toolbar = memo(function Toolbar({
 				>
 					<ClipboardPaste size={16} strokeWidth={1.75} />
 				</IconButton>
-				<IconButton label={t("action.importFromFile")} onClick={onImportFromFile}>
+				<IconButton
+					data-quickshot-action="import-image"
+					label={t("action.importFromFile")}
+					onClick={onImportFromFile}
+				>
 					<FolderOpen size={16} strokeWidth={1.75} />
 				</IconButton>
 				<Divider />

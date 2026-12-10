@@ -30,9 +30,11 @@ contextBridge.exposeInMainWorld("electronAPI", {
 		croppedImageBytes?: Uint8Array;
 		/** The styled export for clipboard copies, rendered by the overlay. */
 		composedImageBytes?: Uint8Array;
-		action?: "edit" | "copy" | "save" | "pin" | "scroll";
+		action?: "edit" | "ocr" | "copy" | "save" | "pin" | "scroll";
 		windowId?: number;
 		rect?: { x: number; y: number; width: number; height: number };
+		/** Marks drawn over the selection, for the editor to keep editing. */
+		annotations?: unknown[];
 	}) => ipcRenderer.invoke("screenshot-region-selected", payload),
 	getPreviewSession: (sessionId: number) =>
 		ipcRenderer.invoke("get-preview-session", sessionId),
@@ -74,6 +76,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
 			scroll?: boolean;
 			scrollAvailable?: boolean;
 			doubleClickCopy?: boolean;
+			detectedWindowClickCopy?: boolean;
 			styledCopy?: boolean;
 		}) => void,
 	) => {
@@ -86,6 +89,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
 				scroll?: boolean;
 				scrollAvailable?: boolean;
 				doubleClickCopy?: boolean;
+				detectedWindowClickCopy?: boolean;
 				styledCopy?: boolean;
 			},
 		) => callback(payload);
@@ -114,9 +118,13 @@ contextBridge.exposeInMainWorld("electronAPI", {
 			ipcRenderer.invoke("settings-set-shortcut", kind, value),
 		setRecording: (recording: boolean) => ipcRenderer.invoke("settings-recording", recording),
 		setLanguage: (language: "auto" | "zh" | "en") => ipcRenderer.invoke("settings-set-language", language),
+		chooseSaveDirectory: () => ipcRenderer.invoke("settings-choose-save-directory"),
+		resetSaveDirectory: () => ipcRenderer.invoke("settings-reset-save-directory"),
 		setCaptureMode: (mode: "overlay" | "system") => ipcRenderer.invoke("settings-set-capture-mode", mode),
 		setOverlayDoubleClickCopy: (enabled: boolean) =>
 			ipcRenderer.invoke("settings-set-overlay-double-click-copy", enabled),
+		setOverlayDetectedWindowClickCopy: (enabled: boolean) =>
+			ipcRenderer.invoke("settings-set-overlay-detected-window-click-copy", enabled),
 		setTrayClickCaptures: (enabled: boolean) =>
 			ipcRenderer.invoke("settings-set-tray-click-captures", enabled),
 		setOverlayStyledCopy: (enabled: boolean) =>
@@ -143,7 +151,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
 	},
 	scrollCapture: {
 		getState: () => ipcRenderer.invoke("get-scroll-capture-state"),
-		finish: () => ipcRenderer.invoke("finish-scroll-capture"),
+		finish: () => ipcRenderer.invoke("finish-scroll-capture", "edit"),
+		copy: () => ipcRenderer.invoke("finish-scroll-capture", "copy"),
 		cancel: () => ipcRenderer.invoke("cancel-scroll-capture"),
 		onProgress: (callback: (progress: unknown) => void) => {
 			const listener = (_event: Electron.IpcRendererEvent, progress: unknown) => callback(progress);
@@ -170,6 +179,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
 	},
 	getCaptureWindows: (sessionId: number) =>
 		ipcRenderer.invoke("get-capture-windows", sessionId),
+	captureDetectedWindow: (sessionId: number, windowId: number) =>
+		ipcRenderer.invoke("capture-detected-window", sessionId, windowId),
 	onCaptureWindows: (
 		callback: (payload: { sessionId: number; windows: unknown[] }) => void,
 	) => {

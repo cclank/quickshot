@@ -5,6 +5,7 @@ import {
 	parseBackground,
 } from "@/editor/backgrounds";
 import { duplicateAnnotation, translateAnnotation } from "@/editor/annotations";
+import { sanitizeAnnotations } from "@/editor/annotationPayload";
 import { combineCrops, cropAnnotations, normalizeCrop, renderCroppedSource } from "@/editor/crop";
 import {
 	type StyleSettings,
@@ -22,16 +23,18 @@ import {
 import {
 	loadInspectorOpen,
 	loadSavedDefaultStyle,
+	loadStylePresets,
+	normalizeStylePresets,
 	loadStitchSettings,
 	loadStyleSettings,
-	loadTool,
 	loadToolStyle,
 	saveInspectorOpen,
+	saveStylePresets,
 	saveDefaultStyle,
 	saveStitchSettings,
 	saveStyleSettings,
-	saveTool,
 	saveToolStyle,
+	type StylePreset,
 } from "@/editor/persistence";
 import { hasEditorContent, resetEditorDoc, type EditorDoc } from "@/editor/reset";
 import {
@@ -163,14 +166,15 @@ function mergeEditing(annotations: Annotation[], editing: EditingText | null) {
 	return annotations.map((item) => (item.id === editing.annotation.id ? editing.annotation : item));
 }
 
+/** Crops, marks and stitches form one undo history; source pixels stay intact. */
+function createDoc(pieces: StitchPiece[] = [], annotations: Annotation[] = []): EditorDoc {
+	return { annotations, stitch: { pieces, settings: loadStitchSettings() }, crop: null };
+}
+
 let pieceCounter = 0;
 function createPieceId() {
 	pieceCounter += 1;
 	return `piece-${Date.now().toString(36)}-${pieceCounter}`;
-}
-
-function createDoc(pieces: StitchPiece[] = []): EditorDoc {
-	return { annotations: [], stitch: { pieces, settings: loadStitchSettings() }, crop: null };
 }
 
 async function sourceToPngBlob(source: SourceImage, fallback: Blob | null) {
@@ -189,8 +193,9 @@ export function Editor() {
 	const [unit, setUnit] = useState(1);
 	const [settings, setSettings] = useState<StyleSettings>(loadStyleSettings);
 	const [savedDefault, setSavedDefault] = useState<StyleSettings | null>(loadSavedDefaultStyle);
+	const [stylePresets, setStylePresets] = useState<StylePreset[]>(loadStylePresets);
 	const [toolStyle, setToolStyle] = useState<ToolStyle>(loadToolStyle);
-	const [tool, setToolState] = useState<Tool>(loadTool);
+	const [tool, setToolState] = useState<Tool>("select");
 	const keymap = useKeymap();
 	const [inspectorOpen, setInspectorOpen] = useState(loadInspectorOpen);
 	const [history, setHistory] = useState<History<EditorDoc>>(() => createHistory(createDoc()));
@@ -253,6 +258,10 @@ export function Editor() {
 				if (cancelled) return;
 				sourceBlobRef.current = blob;
 				sourceImageRef.current = decoded;
+				editingRef.current = null;
+				setEditing(null);
+				setSelectedId(null);
+				stageRef.current?.stopPanning();
 				setCropActive(false);
 				setCropDraft(null);
 				// A warm window may have loaded long before this capture; pick up
@@ -260,11 +269,14 @@ export function Editor() {
 				setSettings(loadStyleSettings());
 				setSavedDefault(loadSavedDefaultStyle());
 				setToolStyle(loadToolStyle());
-				setToolState(loadTool());
+				setToolState("select");
 				setInspectorOpen(loadInspectorOpen());
+				setOcrOpen(payload.openOcr === true);
 				const scaleFactor = Number(payload.scaleFactor);
 				setUnit(Number.isFinite(scaleFactor) ? Math.min(4, Math.max(1, scaleFactor)) : 1);
-				setHistory(createHistory(createDoc([{ id: createPieceId(), image: decoded, scale: 1 }])));
+				// Marks drawn in the capture overlay arrive cropped, ready to edit.
+				const incoming = sanitizeAnnotations(payload.annotations);
+				setHistory(createHistory(createDoc([{ id: createPieceId(), image: decoded, scale: 1 }], incoming)));
 			} catch (error) {
 				console.error("QuickShot editor failed to load the capture", error);
 				if (!cancelled) window.close();
@@ -321,7 +333,6 @@ export function Editor() {
 	// ── Preferences ───────────────────────────────────────────────────────────
 	useEffect(() => saveStyleSettings(settings), [settings]);
 	useEffect(() => saveToolStyle(toolStyle), [toolStyle]);
-	useEffect(() => saveTool(tool), [tool]);
 	useEffect(() => saveInspectorOpen(inspectorOpen), [inspectorOpen]);
 
 	useEffect(
@@ -588,6 +599,40 @@ export function Editor() {
 			restoreTarget === "builtIn" ? t("toast.builtInRestored") : t("toast.defaultRestored"),
 		);
 	}, [showToast, styleDefaults]);
+
+	const updateStylePresets = useCallback((next: StylePreset[]) => {
+		const normalized = normalizeStylePresets(next);
+		setStylePresets(normalized);
+		saveStylePresets(normalized);
+	}, []);
+
+	const createStylePreset = useCallback((inputName: string) => {
+		const name = inputName.trim().replace(/\s+/g, " ").slice(0, 32);
+		if (!name) return;
+		const preset: StylePreset = {
+			id: `preset-${crypto.randomUUID()}`,
+			name,
+			settings,
+		};
+		updateStylePresets([...stylePresets, preset]);
+		showToast("success", t("toast.presetSaved"), name);
+	}, [settings, showToast, stylePresets, updateStylePresets]);
+
+	const applyStylePreset = useCallback((preset: StylePreset) => {
+		setSettings(preset.settings);
+		showToast("success", t("toast.presetApplied"), preset.name);
+	}, [showToast]);
+
+	const renameStylePreset = useCallback((preset: StylePreset, inputName: string) => {
+		const name = inputName.trim().replace(/\s+/g, " ").slice(0, 32);
+		if (!name || name === preset.name) return;
+		updateStylePresets(stylePresets.map((item) => item.id === preset.id ? { ...item, name } : item));
+	}, [stylePresets, updateStylePresets]);
+
+	const deleteStylePreset = useCallback((preset: StylePreset) => {
+		if (!window.confirm(t("inspector.presetDeleteConfirm", { name: preset.name }))) return;
+		updateStylePresets(stylePresets.filter((item) => item.id !== preset.id));
+	}, [stylePresets, updateStylePresets]);
 
 	const renderPng = useCallback(
 		async (purpose: "export" | "pin") => {
@@ -979,6 +1024,18 @@ export function Editor() {
 		if (result && !result.success) showToast("error", t("stitch.failed"), t("toast.retry"));
 	}, [cancelCrop, finishText, showToast]);
 
+	const addImportedFiles = useCallback(async (files: File[]) => {
+		for (const file of files.filter((item) => item.type.startsWith("image/"))) {
+			const url = URL.createObjectURL(file);
+			try {
+				addPiece(await decodeImageData(url), unit);
+			} catch {
+				URL.revokeObjectURL(url);
+				showToast("error", t("stitch.failed"), t("toast.retry"));
+			}
+		}
+	}, [addPiece, showToast, unit]);
+
 	useEffect(() => {
 		const unsubscribe = window.electronAPI.onStitchPiece?.((payload) => {
 			void (async () => {
@@ -999,16 +1056,6 @@ export function Editor() {
 	// Images pasted or dropped onto the editor are stitched in too; in the
 	// empty editor the same events bring the first image in.
 	useEffect(() => {
-		const addFiles = async (files: File[]) => {
-			for (const file of files) {
-				const url = URL.createObjectURL(file);
-				try {
-					addPiece(await decodeImageData(url), unit);
-				} catch {
-					URL.revokeObjectURL(url);
-				}
-			}
-		};
 		const imageFiles = (list: FileList | undefined | null) =>
 			[...(list ?? [])].filter((file) => file.type.startsWith("image/"));
 		const handlePaste = (event: ClipboardEvent) => {
@@ -1023,7 +1070,7 @@ export function Editor() {
 							.filter((file): file is File => Boolean(file));
 			if (files.length === 0) return;
 			event.preventDefault();
-			void addFiles(files);
+			void addImportedFiles(files);
 		};
 		const handleDragOver = (event: DragEvent) => {
 			if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
@@ -1031,7 +1078,7 @@ export function Editor() {
 		const handleDrop = (event: DragEvent) => {
 			event.preventDefault();
 			const files = imageFiles(event.dataTransfer?.files);
-			if (files.length > 0) void addFiles(files);
+			if (files.length > 0) void addImportedFiles(files);
 		};
 		window.addEventListener("paste", handlePaste);
 		window.addEventListener("dragover", handleDragOver);
@@ -1041,7 +1088,7 @@ export function Editor() {
 			window.removeEventListener("dragover", handleDragOver);
 			window.removeEventListener("drop", handleDrop);
 		};
-	}, [addPiece, unit]);
+	}, [addImportedFiles]);
 
 	// ── Keyboard ──────────────────────────────────────────────────────────────
 	useEffect(() => {
@@ -1344,6 +1391,11 @@ export function Editor() {
 				{inspectorOpen && image && !cropActive && (
 					<Inspector
 						settings={settings}
+						presets={stylePresets}
+						onApplyPreset={applyStylePreset}
+						onCreatePreset={createStylePreset}
+						onRenamePreset={renameStylePreset}
+						onDeletePreset={deleteStylePreset}
 						onChange={updateSettings}
 						onWatermarkChange={updateWatermark}
 						outputSize={outputSize}

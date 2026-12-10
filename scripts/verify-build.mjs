@@ -8,11 +8,14 @@ const electronDistRoot = path.join(projectRoot, "dist-electron");
 
 // Budgets leave headroom over the current build so regressions stand out.
 const limits = {
-	// Includes editor crop and viewport controls, with no new runtime dependencies.
-	rendererBytes: 392_000,
-	rendererGzipBytes: 120_000,
-	mainBytes: 144_000,
-	preloadBytes: 5_000,
+	// Includes capture-overlay annotations sharing the editor's drawing surface,
+	// the settings window's save-directory controls, the editor's empty state
+	// with clipboard and file imports, and the main-editor tray entry.
+	rendererBytes: 425_000,
+	rendererGzipBytes: 131_000,
+	// Tray Main Editor entry with empty editor, clipboard and file import IPC.
+	mainBytes: 152_000,
+	preloadBytes: 6_000,
 	cssBytes: 44_000,
 	distBytes: 19_000_000,
 	thumbnailBytes: 160_000,
