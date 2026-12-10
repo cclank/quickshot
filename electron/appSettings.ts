@@ -153,10 +153,26 @@ export function normalizeAppSettings(value: unknown): AppSettings {
 	};
 }
 
+/**
+ * Copies top-level keys this build's schema doesn't define from `raw` onto
+ * `settings`. A build that predates a key (say, one added by a newer line)
+ * must not silently erase it on the next persist.
+ */
+function preserveUnknownKeys(raw: unknown, settings: AppSettings): AppSettings {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return settings;
+	const known = new Set(Object.keys(DEFAULT_APP_SETTINGS));
+	const extras: Record<string, unknown> = {};
+	for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+		if (!known.has(key)) extras[key] = value;
+	}
+	return Object.keys(extras).length > 0 ? (Object.assign(extras, settings) as AppSettings) : settings;
+}
+
 export async function readAppSettings(directory: string): Promise<AppSettings> {
 	try {
 		const raw = await readFile(path.join(directory, "settings.json"), "utf8");
-		return normalizeAppSettings(JSON.parse(raw));
+		const parsed: unknown = JSON.parse(raw);
+		return preserveUnknownKeys(parsed, normalizeAppSettings(parsed));
 	} catch {
 		return { ...DEFAULT_APP_SETTINGS };
 	}
