@@ -1,6 +1,6 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, rmSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, rmSync } from "node:fs";
 import { statSync } from "original-fs";
 import os from "node:os";
 import path from "node:path";
@@ -253,6 +253,10 @@ type RegionCaptureSession = {
 	mimeType: FrameMimeType;
 	/** Opens the overlay in scrolling-capture mode. */
 	scroll: boolean;
+	/** Settings captured with this session, so a delayed renderer cannot see newer values. */
+	detectedWindowClickCopy: boolean;
+	doubleClickCopy: boolean;
+	styledCopy: boolean;
 };
 
 type FrameMimeType = "image/png" | "image/jpeg";
@@ -305,6 +309,8 @@ let screenshotCroppedBuffer: Buffer | null = null;
 let screenshotCroppedScaleFactor = 1;
 /** Marks the overlay drew, handed to the editor so they stay editable. */
 let screenshotCroppedAnnotations: Annotation[] = [];
+/** Opens text extraction as soon as the pending capture reaches the editor. */
+let screenshotPreviewOpenOcr = false;
 let sparePreviewWindow: BrowserWindow | null = null;
 let sparePreviewTimer: NodeJS.Timeout | null = null;
 let appSettings: AppSettings = { ...DEFAULT_APP_SETTINGS };
@@ -1229,8 +1235,9 @@ function toIpcRegionCaptureSession(sessionData: RegionCaptureSession) {
 		mimeType: sessionData.mimeType,
 		scroll: sessionData.scroll,
 		scrollAvailable: isScrollCaptureAvailable(),
-		doubleClickCopy: appSettings.overlayDoubleClickCopy,
-		styledCopy: appSettings.overlayStyledCopy,
+		doubleClickCopy: sessionData.doubleClickCopy,
+		detectedWindowClickCopy: sessionData.detectedWindowClickCopy,
+		styledCopy: sessionData.styledCopy,
 	};
 }
 
@@ -2213,7 +2220,11 @@ function recycleIdleWindows() {
 	}
 }
 
-function openPreviewForImage(imageBuffer: Buffer, annotations: Annotation[] = []): boolean {
+function openPreviewForImage(
+	imageBuffer: Buffer,
+	annotations: Annotation[] = [],
+	options: { openOcr?: boolean } = {},
+): boolean {
 	if (!isValidCapturePngPayload(imageBuffer)) {
 		writeDiagnostic("preview-image-rejected");
 		return false;
@@ -2290,6 +2301,7 @@ function openPreviewForImage(imageBuffer: Buffer, annotations: Annotation[] = []
 	screenshotCroppedBuffer = imageBuffer;
 	screenshotCroppedScaleFactor = scaleFactor;
 	screenshotCroppedAnnotations = annotations;
+	screenshotPreviewOpenOcr = options.openOcr === true;
 	capturePhase = "opening-preview";
 	pendingPreviewSessionId = sessionId;
 	const replacedEditor = screenshotPreviewWindow;
@@ -2315,6 +2327,89 @@ function openPreviewForImage(imageBuffer: Buffer, annotations: Annotation[] = []
 	return true;
 }
 
+/**
+ * Opens the editor with no image yet: its paste and import actions bring the
+ * first picture in. Without a capture session the renderer keeps the window
+ * open on its empty state, so nothing here waits for a session handshake.
+ */
+function openEmptyEditor(): boolean {
+	if (capturePhase !== "idle") return false;
+	clearIdleRecycleTimer();
+	const warmWindow = takeSparePreviewWindow();
+	let previewWindow: BrowserWindow;
+	try {
+		previewWindow = warmWindow ?? createPreviewWindow(getCaptureDisplay());
+	} catch (error) {
+		writeDiagnostic("empty-editor-create-failed", {
+			error: serializeError(error),
+		});
+		return false;
+	}
+	previewWindow.on("closed", () => {
+		if (screenshotPreviewWindow === previewWindow) {
+			abortActiveOcr("preview-closed");
+			screenshotPreviewWindow = null;
+		}
+	});
+	previewWindow.webContents.on("did-fail-load", (_event, _code, _description, _url, isMainFrame) => {
+		if (isMainFrame && !previewWindow.isDestroyed()) {
+			writeDiagnostic("preview-load-failed", {
+				empty: true,
+				code: _code,
+				description: _description,
+			});
+			previewWindow.destroy();
+		}
+	});
+	previewWindow.webContents.on("render-process-gone", () => {
+		writeDiagnostic("preview-render-process-gone", { empty: true });
+		if (!previewWindow.isDestroyed()) previewWindow.destroy();
+	});
+	previewWindow.on("unresponsive", () => {
+		writeDiagnostic("preview-unresponsive", { empty: true });
+		if (!previewWindow.isDestroyed()) previewWindow.destroy();
+	});
+
+	const replacedEditor = screenshotPreviewWindow;
+	screenshotPreviewWindow = previewWindow;
+	if (replacedEditor && replacedEditor !== previewWindow && !replacedEditor.isDestroyed()) replacedEditor.close();
+	if (warmWindow) {
+		presentPreviewWindow(previewWindow);
+	} else {
+		previewWindow.once("ready-to-show", () => {
+			if (!previewWindow.isDestroyed()) presentPreviewWindow(previewWindow);
+		});
+		loadWindow(previewWindow, "screenshot-preview");
+	}
+	writeDiagnostic("empty-editor-created", { warm: Boolean(warmWindow) });
+	return true;
+}
+
+/** The tray's Main Editor entry: reuse the open editor, else the clipboard image, else an empty editor. */
+async function openMainEditor(reason: string) {
+	if (capturePhase !== "idle") {
+		writeDiagnostic("main-editor-open-skipped", { reason, phase: capturePhase });
+		return;
+	}
+	if (screenshotPreviewWindow && !screenshotPreviewWindow.isDestroyed()) {
+		presentPreviewWindow(screenshotPreviewWindow);
+		return;
+	}
+	const clipboardImage = clipboard.readImage();
+	if (!clipboardImage.isEmpty()) {
+		const pngBuffer = clipboardImage.toPNG();
+		if (isValidCapturePngPayload(pngBuffer) && openPreviewForImage(pngBuffer)) {
+			writeDiagnostic("main-editor-opened-from-clipboard", { reason });
+			return;
+		}
+		writeDiagnostic("main-editor-clipboard-rejected", {
+			reason,
+			bytes: pngBuffer.byteLength,
+		});
+	}
+	openEmptyEditor();
+}
+
 function refreshTrayMenu() {
 	if (!tray) return;
 
@@ -2338,6 +2433,14 @@ function refreshTrayMenu() {
 						accelerator: appSettings.shortcuts.scrollCapture ?? undefined,
 						registerAccelerator: false,
 						click: () => requestCaptureFromUser("tray-scroll", { scroll: true }),
+					},
+				]
+			: []),
+		...(appSettings.showEditorMenuEntry
+			? [
+					{
+						label: mt("tray.mainEditor"),
+						click: () => void openMainEditor("tray-menu"),
 					},
 				]
 			: []),
@@ -2452,7 +2555,12 @@ function refreshTrayMenu() {
 
 function usesOverlaySelection() {
 	return (
-		process.platform !== "darwin" || appSettings.macCaptureMode === "overlay"
+		process.platform !== "darwin" ||
+		appSettings.macCaptureMode === "overlay" ||
+		// The native crosshair cannot expose the detected window metadata or host
+		// QuickShot's annotation toolbar. When this workflow is enabled, use the
+		// same frozen-frame overlay so the full interaction stays available.
+		appSettings.overlayDetectedWindowClickCopy
 	);
 }
 
@@ -2536,6 +2644,13 @@ async function setOverlayDoubleClickCopy(enabled: boolean) {
 	await persistAppSettings();
 }
 
+async function setOverlayDetectedWindowClickCopy(enabled: boolean) {
+	if (appSettings.overlayDetectedWindowClickCopy === enabled) return;
+	appSettings = { ...appSettings, overlayDetectedWindowClickCopy: enabled };
+	writeDiagnostic("overlay-detected-window-click-copy-changed", { enabled });
+	await persistAppSettings();
+}
+
 async function setTrayClickCaptures(enabled: boolean) {
 	if (appSettings.trayClickCaptures === enabled) return;
 	appSettings = { ...appSettings, trayClickCaptures: enabled };
@@ -2548,6 +2663,31 @@ async function setOverlayStyledCopy(enabled: boolean) {
 	if (appSettings.overlayStyledCopy === enabled) return;
 	appSettings = { ...appSettings, overlayStyledCopy: enabled };
 	writeDiagnostic("overlay-styled-copy-changed", { enabled });
+	await persistAppSettings();
+}
+async function setSaveDirectory(saveDirectory: string | null) {
+	if (appSettings.saveDirectory === saveDirectory) return;
+	appSettings = { ...appSettings, saveDirectory };
+	writeDiagnostic("save-directory-changed", { saveDirectory });
+	await persistAppSettings();
+	notifySettingsWindow();
+}
+
+async function validateSaveDirectory(directory: string): Promise<boolean> {
+	try {
+		if (!statSync(directory).isDirectory()) return false;
+		accessSync(directory, fsConstants.W_OK);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+async function setEditorMenuEntry(enabled: boolean) {
+	if (appSettings.showEditorMenuEntry === enabled) return;
+	appSettings = { ...appSettings, showEditorMenuEntry: enabled };
+	refreshTrayMenu();
+	writeDiagnostic("editor-menu-entry-changed", { enabled });
 	await persistAppSettings();
 }
 
@@ -2815,10 +2955,15 @@ function settingsState() {
 			enabled: ENABLE_CAPTURE_SHORTCUT,
 		},
 		language: appSettings.language,
+		saveDirectory: appSettings.saveDirectory,
+		effectiveSaveDirectory: effectiveScreenshotDirectory(),
+		saveDirectoryStatus: saveDirectoryStatus(),
 		macCaptureMode: appSettings.macCaptureMode,
 		overlayDoubleClickCopy: appSettings.overlayDoubleClickCopy,
+		overlayDetectedWindowClickCopy: appSettings.overlayDetectedWindowClickCopy,
 		trayClickCaptures: appSettings.trayClickCaptures,
 		overlayStyledCopy: appSettings.overlayStyledCopy,
+		showEditorMenuEntry: appSettings.showEditorMenuEntry,
 		launchAtLogin: app.getLoginItemSettings().openAtLogin,
 		launchAtLoginAvailable: app.isPackaged && process.platform !== "linux",
 		update: {
@@ -3144,8 +3289,23 @@ function explainHiddenMenuBarIcon(reason: string) {
 		.catch(() => {});
 }
 
+function effectiveScreenshotDirectory() {
+	return appSettings.saveDirectory ?? app.getPath("downloads");
+}
+
+function saveDirectoryStatus(): "default" | "valid" | "missing" | "unwritable" {
+	if (!appSettings.saveDirectory) return "default";
+	try {
+		if (!statSync(appSettings.saveDirectory).isDirectory()) return "missing";
+		accessSync(appSettings.saveDirectory, fsConstants.W_OK);
+		return "valid";
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unwritable";
+	}
+}
+
 function buildDefaultScreenshotPath() {
-	return nextScreenshotPath(app.getPath("downloads"));
+	return nextScreenshotPath(effectiveScreenshotDirectory());
 }
 
 async function writeQuickSaveScreenshot(pngBuffer: Buffer): Promise<string> {
@@ -3243,6 +3403,9 @@ async function triggerScreenshot(source = "unknown", options: CaptureOptions = {
 			imageBuffer: frame.buffer,
 			mimeType: frame.mimeType,
 			scroll,
+			detectedWindowClickCopy: appSettings.overlayDetectedWindowClickCopy,
+			doubleClickCopy: appSettings.overlayDoubleClickCopy,
+			styledCopy: appSettings.overlayStyledCopy,
 		};
 		regionFrozenFrame = { sessionId, frame };
 		regionSelectorWindow.webContents.send(
@@ -3589,7 +3752,7 @@ background:conic-gradient(from var(--turn),#FF5A7A,#FF9F43,#FFD43B,#38D9A9,#4DAB
 	return win;
 }
 
-/** Progress, preview, Done and Cancel. A panel: clicking it never activates QuickShot. */
+/** Progress, preview and actions. Clicking the panel itself never activates QuickShot. */
 function createScrollPanel(area: ScrollRect, display: Display) {
 	const workAreas = [display, ...screen.getAllDisplays().filter((other) => other.id !== display.id)].map((other) => other.workArea);
 	const panel = new BrowserWindow({
@@ -3675,9 +3838,9 @@ function handleScrollAgentEvent(event: AgentEvent) {
 }
 
 /** Says so in the panel for a moment, then ends the capture. */
-function failScrollCapture(session: ScrollSession, reason: string) {
+function failScrollCapture(session: ScrollSession, reason: string, error?: string) {
 	if (scrollSession !== session || session.progress.status === "error") return;
-	writeDiagnostic("scroll-capture-failed", { reason });
+	writeDiagnostic("scroll-capture-failed", { reason, error });
 	session.finishing = true;
 	session.progress = { ...session.progress, status: "error" };
 	sendScrollProgress(session, false);
@@ -3686,7 +3849,7 @@ function failScrollCapture(session: ScrollSession, reason: string) {
 	}, SCROLL_ERROR_DISPLAY_MS);
 }
 
-async function finishScrollCapture(reason: string) {
+async function finishScrollCapture(reason: string, action: "edit" | "copy" = "edit") {
 	const session = scrollSession;
 	if (!session || session.finishing || !scrollAgent) return;
 	session.finishing = true;
@@ -3694,37 +3857,28 @@ async function finishScrollCapture(reason: string) {
 	sendScrollProgress(session, false);
 	const fs = await import("node:fs/promises");
 	const filePath = temporaryCapturePath("quickshot-scroll", "png");
-	let image: Buffer | null = null;
-	let stats: unknown;
 	try {
 		const response = await scrollAgent.request({ cmd: "scroll-finish", path: filePath }, SCROLL_FINISH_TIMEOUT_MS);
-		stats = response?.stats;
-		if (response?.ok) {
-			image = acceptCapturedPng(await fs.readFile(filePath));
-		} else {
-			writeDiagnostic("scroll-capture-finish-failed", { error: response?.error ?? "no response" });
+		if (!response?.ok) throw new Error(response?.error ?? "no response");
+		const image = acceptCapturedPng(await fs.readFile(filePath));
+		if (scrollSession !== session) return;
+		if (action === "copy") {
+			const native = nativeImage.createFromBuffer(image);
+			if (native.isEmpty()) throw new Error("Empty PNG");
+			clipboard.writeImage(native);
 		}
+		endScrollSession(session);
+		writeDiagnostic("scroll-capture-finished", {
+			reason, action, ...readPngDimensions(image), ms: Date.now() - session.startedAt,
+			stats: response.stats,
+		});
+		if (action === "copy") cancelActiveCapture(false, false);
+		else if (!deliverStitchPiece(image) && !openPreviewForImage(image)) cancelActiveCapture();
 	} catch (error) {
-		writeDiagnostic("scroll-capture-finish-failed", { error: serializeError(error) });
+		failScrollCapture(session, "finish-failed", serializeError(error));
 	} finally {
 		await fs.unlink(filePath).catch(() => {});
 	}
-	if (scrollSession !== session) return;
-	if (!image) {
-		session.finishing = false;
-		failScrollCapture(session, "finish-failed");
-		return;
-	}
-	endScrollSession(session);
-	writeDiagnostic("scroll-capture-finished", {
-		reason,
-		...readPngDimensions(image),
-		ms: Date.now() - session.startedAt,
-		// How the stitching went, in numbers only: frames, losses and why.
-		stats,
-	});
-	if (deliverStitchPiece(image)) return;
-	if (!openPreviewForImage(image)) cancelActiveCapture();
 }
 
 function cancelScrollCapture(reason: string) {
@@ -4179,6 +4333,27 @@ function registerIpcHandlers() {
 		return { success: true, state: settingsState() };
 	});
 
+	ipcMain.handle("settings-choose-save-directory", async (event) => {
+		const win = settingsWindow;
+		if (!win || !isTrustedWindowSender(event, win)) return { success: false };
+		const result = await dialog.showOpenDialog(win, {
+			title: mt("dialog.chooseSaveDirectory"),
+			defaultPath: saveDirectoryStatus() === "missing" ? app.getPath("downloads") : effectiveScreenshotDirectory(),
+			properties: ["openDirectory"],
+		});
+		if (result.canceled || !result.filePaths[0]) return { success: false, canceled: true };
+		if (!(await validateSaveDirectory(result.filePaths[0]))) {
+			return { success: false, error: mt("dialog.saveDirectoryInvalid") };
+		}
+		await setSaveDirectory(result.filePaths[0]);
+		return { success: true, state: settingsState() };
+	});
+
+	ipcMain.handle("settings-reset-save-directory", async (event) => {
+		if (!isTrustedWindowSender(event, settingsWindow)) return { success: false };
+		await setSaveDirectory(null);
+		return { success: true, state: settingsState() };
+	});
 	ipcMain.handle("settings-set-capture-mode", async (event, mode: unknown) => {
 		if (!isTrustedWindowSender(event, settingsWindow) || (mode !== "overlay" && mode !== "system")) {
 			return { success: false };
@@ -4193,6 +4368,12 @@ function registerIpcHandlers() {
 		return { success: true, state: settingsState() };
 	});
 
+	ipcMain.handle("settings-set-overlay-detected-window-click-copy", async (event, enabled: unknown) => {
+		if (!isTrustedWindowSender(event, settingsWindow) || typeof enabled !== "boolean") return { success: false };
+		await setOverlayDetectedWindowClickCopy(enabled);
+		return { success: true, state: settingsState() };
+	});
+
 	ipcMain.handle("settings-set-tray-click-captures", async (event, enabled: unknown) => {
 		if (!isTrustedWindowSender(event, settingsWindow) || typeof enabled !== "boolean") return { success: false };
 		await setTrayClickCaptures(enabled);
@@ -4202,6 +4383,12 @@ function registerIpcHandlers() {
 	ipcMain.handle("settings-set-overlay-styled-copy", async (event, enabled: unknown) => {
 		if (!isTrustedWindowSender(event, settingsWindow) || typeof enabled !== "boolean") return { success: false };
 		await setOverlayStyledCopy(enabled);
+		return { success: true, state: settingsState() };
+	});
+
+	ipcMain.handle("settings-set-editor-menu-entry", async (event, enabled: unknown) => {
+		if (!isTrustedWindowSender(event, settingsWindow) || typeof enabled !== "boolean") return { success: false };
+		await setEditorMenuEntry(enabled);
 		return { success: true, state: settingsState() };
 	});
 
@@ -4312,6 +4499,24 @@ function registerIpcHandlers() {
 		return { success: true as const, windows: captureWindows.windows };
 	});
 
+	ipcMain.handle("capture-detected-window", async (event, sessionId: number, windowId: number) => {
+		if (
+			process.platform !== "darwin" ||
+			DEV_CAPTURE_FILE ||
+			!isTrustedWindowSender(event, regionSelectorWindow) ||
+			!Number.isInteger(sessionId) ||
+			!Number.isInteger(windowId) ||
+			captureWindows?.sessionId !== sessionId ||
+			!captureWindows.windows.some((window) => window.id === windowId) ||
+			sessionId !== activeCaptureSessionId
+		) {
+			return { success: false as const };
+		}
+		const image = await captureMacWindowImage(windowId);
+		if (!image || sessionId !== activeCaptureSessionId) return { success: false as const };
+		return { success: true as const, imageBytes: toIpcPngBytes(image) };
+	});
+
 	ipcMain.handle("cancel-capture-session", (event, sessionId: number) => {
 		if (
 			!isTrustedWindowSender(event, regionSelectorWindow) ||
@@ -4334,7 +4539,7 @@ function registerIpcHandlers() {
 				croppedImageBytes?: Uint8Array;
 				/** The styled export for clipboard copies, rendered by the overlay. */
 				composedImageBytes?: Uint8Array;
-				action?: "edit" | "copy" | "save" | "pin" | "scroll";
+				action?: "edit" | "ocr" | "copy" | "save" | "pin" | "scroll";
 				windowId?: number;
 				/** With `windowId`: the window in frozen-frame pixels, cropped if the window capture fails. */
 				rect?: { x: number; y: number; width: number; height: number };
@@ -4371,7 +4576,7 @@ function registerIpcHandlers() {
 			}
 
 			const action = payload.action ?? "edit";
-			if (!["edit", "copy", "save", "pin", "scroll"].includes(action)) {
+			if (!["edit", "ocr", "copy", "save", "pin", "scroll"].includes(action)) {
 				return { success: false, error: "unknown action" };
 			}
 			if (action === "scroll") {
@@ -4413,10 +4618,10 @@ function registerIpcHandlers() {
 			// wrap the wrong image.
 			const actionImageBuffer =
 				!capturedWindowInstead && composedImageBuffer ? composedImageBuffer : croppedImageBuffer;
-			if (action === "edit") {
+			if (action === "edit" || action === "ocr") {
 				const annotations = sanitizeAnnotations(payload.annotations);
 				if (deliverStitchPiece(croppedImageBuffer)) return { success: true };
-				if (!openPreviewForImage(croppedImageBuffer, annotations)) {
+				if (!openPreviewForImage(croppedImageBuffer, annotations, { openOcr: action === "ocr" })) {
 					return { success: false, error: "preview unavailable" };
 				}
 				overlayAwaitingEditor = true;
@@ -4459,10 +4664,13 @@ function registerIpcHandlers() {
 		};
 	});
 
-	ipcMain.handle("finish-scroll-capture", (event) => {
+	ipcMain.handle("finish-scroll-capture", (event, action: unknown) => {
 		const session = scrollSession;
-		if (!session || !isTrustedWindowSender(event, session.panel)) return { success: false };
-		void finishScrollCapture("panel");
+		if (
+			!session || !isTrustedWindowSender(event, session.panel) ||
+			(action !== "edit" && action !== "copy")
+		) return { success: false };
+		void finishScrollCapture("panel", action);
 		return { success: true };
 	});
 
@@ -4502,6 +4710,7 @@ function registerIpcHandlers() {
 			imageBytes: toIpcPngBytes(screenshotCroppedBuffer),
 			scaleFactor: screenshotCroppedScaleFactor,
 			annotations: screenshotCroppedAnnotations,
+			openOcr: screenshotPreviewOpenOcr,
 		};
 	});
 
@@ -4524,6 +4733,7 @@ function registerIpcHandlers() {
 		activeCaptureDisplay = null;
 		screenshotCroppedBuffer = null;
 		screenshotCroppedAnnotations = [];
+		screenshotPreviewOpenOcr = false;
 		capturePhase = "idle";
 		writeDiagnostic("preview-ready", { sessionId });
 		scheduleSparePreviewWindow();
@@ -4586,6 +4796,64 @@ function registerIpcHandlers() {
 			}
 		},
 	);
+
+	// Editor imports: the clipboard yields its bitmap (if any); files go through
+	// an open dialog. Both convert to PNG and reuse the capture payload limits.
+	ipcMain.handle("import-image-from-clipboard", (event) => {
+		if (
+			!isTrustedWindowSender(event, screenshotPreviewWindow) ||
+			capturePhase !== "idle"
+		) {
+			return { success: false as const, code: "untrusted-sender" as const };
+		}
+		const clipboardImage = clipboard.readImage();
+		if (clipboardImage.isEmpty()) {
+			return { success: false as const, code: "clipboard-empty" as const };
+		}
+		const pngBuffer = clipboardImage.toPNG();
+		if (!isValidCapturePngPayload(pngBuffer)) {
+			writeDiagnostic("import-clipboard-rejected", { bytes: pngBuffer.byteLength });
+			return { success: false as const, code: "unsupported-image" as const };
+		}
+		writeDiagnostic("import-clipboard-accepted", { bytes: pngBuffer.byteLength });
+		return { success: true as const, imageBytes: toIpcPngBytes(pngBuffer) };
+	});
+
+	ipcMain.handle("import-image-from-file", async (event) => {
+		const editor = screenshotPreviewWindow;
+		if (
+			!editor ||
+			editor.isDestroyed() ||
+			!isTrustedWindowSender(event, editor) ||
+			capturePhase !== "idle"
+		) {
+			return { success: false as const, code: "untrusted-sender" as const };
+		}
+		const chosen = await dialog.showOpenDialog(editor, {
+			title: mt("dialog.importTitle"),
+			filters: [
+				{
+					name: mt("dialog.importFilter"),
+					extensions: ["png", "jpg", "jpeg", "webp", "gif", "bmp"],
+				},
+			],
+			properties: ["openFile"],
+		});
+		if (chosen.canceled || chosen.filePaths.length === 0) {
+			return { success: false as const, canceled: true as const };
+		}
+		const imported = nativeImage.createFromPath(chosen.filePaths[0]);
+		if (imported.isEmpty()) {
+			return { success: false as const, code: "unreadable-image" as const };
+		}
+		const pngBuffer = imported.toPNG();
+		if (!isValidCapturePngPayload(pngBuffer)) {
+			writeDiagnostic("import-file-rejected", { bytes: pngBuffer.byteLength });
+			return { success: false as const, code: "unsupported-image" as const };
+		}
+		writeDiagnostic("import-file-accepted", { bytes: pngBuffer.byteLength });
+		return { success: true as const, imageBytes: toIpcPngBytes(pngBuffer) };
+	});
 
 	ipcMain.handle(
 		"pin-screenshot",

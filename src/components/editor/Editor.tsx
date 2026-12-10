@@ -23,17 +23,20 @@ import {
 import {
 	loadInspectorOpen,
 	loadSavedDefaultStyle,
+	loadStylePresets,
+	normalizeStylePresets,
 	loadStitchSettings,
 	loadStyleSettings,
-	loadTool,
 	loadToolStyle,
 	saveInspectorOpen,
+	saveStylePresets,
 	saveDefaultStyle,
 	saveStitchSettings,
 	saveStyleSettings,
-	saveTool,
 	saveToolStyle,
+	type StylePreset,
 } from "@/editor/persistence";
+import { hasEditorContent, resetEditorDoc, type EditorDoc } from "@/editor/reset";
 import {
 	DEFAULT_TOOL_STYLE,
 	REDACT_STRENGTHS,
@@ -46,6 +49,7 @@ import { type AnnotationRenderEnv, drawAnnotations } from "@/editor/renderAnnota
 import { drawBackground, renderComposition } from "@/editor/renderComposition";
 import { applyStyleToAnnotation, styleFromAnnotation } from "@/editor/styleMapping";
 import type { Annotation, AnnotationKind, Rect, Tool } from "@/editor/types";
+import { ClipboardPaste, FolderOpen, Images } from "lucide-react";
 import { getAssetPath } from "@/lib/assetPath";
 import { resolveStyleDefaults } from "@/editor/styleDefaults";
 import { type StitchSettings, remapAnnotations } from "@/editor/stitch";
@@ -163,8 +167,6 @@ function mergeEditing(annotations: Annotation[], editing: EditingText | null) {
 }
 
 /** Crops, marks and stitches form one undo history; source pixels stay intact. */
-type EditorDoc = { annotations: Annotation[]; stitch: Stitch; crop: Rect | null };
-
 function createDoc(pieces: StitchPiece[] = [], annotations: Annotation[] = []): EditorDoc {
 	return { annotations, stitch: { pieces, settings: loadStitchSettings() }, crop: null };
 }
@@ -191,8 +193,9 @@ export function Editor() {
 	const [unit, setUnit] = useState(1);
 	const [settings, setSettings] = useState<StyleSettings>(loadStyleSettings);
 	const [savedDefault, setSavedDefault] = useState<StyleSettings | null>(loadSavedDefaultStyle);
+	const [stylePresets, setStylePresets] = useState<StylePreset[]>(loadStylePresets);
 	const [toolStyle, setToolStyle] = useState<ToolStyle>(loadToolStyle);
-	const [tool, setToolState] = useState<Tool>(loadTool);
+	const [tool, setToolState] = useState<Tool>("select");
 	const keymap = useKeymap();
 	const [inspectorOpen, setInspectorOpen] = useState(loadInspectorOpen);
 	const [history, setHistory] = useState<History<EditorDoc>>(() => createHistory(createDoc()));
@@ -255,6 +258,10 @@ export function Editor() {
 				if (cancelled) return;
 				sourceBlobRef.current = blob;
 				sourceImageRef.current = decoded;
+				editingRef.current = null;
+				setEditing(null);
+				setSelectedId(null);
+				stageRef.current?.stopPanning();
 				setCropActive(false);
 				setCropDraft(null);
 				// A warm window may have loaded long before this capture; pick up
@@ -262,8 +269,9 @@ export function Editor() {
 				setSettings(loadStyleSettings());
 				setSavedDefault(loadSavedDefaultStyle());
 				setToolStyle(loadToolStyle());
-				setToolState(loadTool());
+				setToolState("select");
 				setInspectorOpen(loadInspectorOpen());
+				setOcrOpen(payload.openOcr === true);
 				const scaleFactor = Number(payload.scaleFactor);
 				setUnit(Number.isFinite(scaleFactor) ? Math.min(4, Math.max(1, scaleFactor)) : 1);
 				// Marks drawn in the capture overlay arrive cropped, ready to edit.
@@ -325,7 +333,6 @@ export function Editor() {
 	// ── Preferences ───────────────────────────────────────────────────────────
 	useEffect(() => saveStyleSettings(settings), [settings]);
 	useEffect(() => saveToolStyle(toolStyle), [toolStyle]);
-	useEffect(() => saveTool(tool), [tool]);
 	useEffect(() => saveInspectorOpen(inspectorOpen), [inspectorOpen]);
 
 	useEffect(
@@ -593,6 +600,40 @@ export function Editor() {
 		);
 	}, [showToast, styleDefaults]);
 
+	const updateStylePresets = useCallback((next: StylePreset[]) => {
+		const normalized = normalizeStylePresets(next);
+		setStylePresets(normalized);
+		saveStylePresets(normalized);
+	}, []);
+
+	const createStylePreset = useCallback((inputName: string) => {
+		const name = inputName.trim().replace(/\s+/g, " ").slice(0, 32);
+		if (!name) return;
+		const preset: StylePreset = {
+			id: `preset-${crypto.randomUUID()}`,
+			name,
+			settings,
+		};
+		updateStylePresets([...stylePresets, preset]);
+		showToast("success", t("toast.presetSaved"), name);
+	}, [settings, showToast, stylePresets, updateStylePresets]);
+
+	const applyStylePreset = useCallback((preset: StylePreset) => {
+		setSettings(preset.settings);
+		showToast("success", t("toast.presetApplied"), preset.name);
+	}, [showToast]);
+
+	const renameStylePreset = useCallback((preset: StylePreset, inputName: string) => {
+		const name = inputName.trim().replace(/\s+/g, " ").slice(0, 32);
+		if (!name || name === preset.name) return;
+		updateStylePresets(stylePresets.map((item) => item.id === preset.id ? { ...item, name } : item));
+	}, [stylePresets, updateStylePresets]);
+
+	const deleteStylePreset = useCallback((preset: StylePreset) => {
+		if (!window.confirm(t("inspector.presetDeleteConfirm", { name: preset.name }))) return;
+		updateStylePresets(stylePresets.filter((item) => item.id !== preset.id));
+	}, [stylePresets, updateStylePresets]);
+
 	const renderPng = useCallback(
 		async (purpose: "export" | "pin") => {
 			if (!image || !layout) return null;
@@ -845,6 +886,101 @@ export function Editor() {
 		[cancelCrop, commitStitch, finishText, unit],
 	);
 
+	// ── Imports ───────────────────────────────────────────────────────────────
+	// Clipboard bitmaps and image files come in as stitch pieces; in the empty
+	// editor (no capture session) they become the first image instead.
+	const importBusyRef = useRef(false);
+
+	/** Maps a main-process import error code to the localized detail line. */
+	const importErrorDetail = useCallback((code?: string) => {
+		if (code === "clipboard-empty") return t("toast.importClipboardEmpty");
+		if (code === "unreadable-image") return t("toast.importUnreadable");
+		if (code === "unsupported-image") return t("toast.importUnsupported");
+		return t("toast.retry");
+	}, []);
+
+	/** Decodes imported PNG bytes and adds them like a stitched capture. */
+	const addImportedBytes = useCallback(
+		async (imageBytes: Uint8Array) => {
+			const url = URL.createObjectURL(createPngBlob(imageBytes));
+			const decoded = await decodeImageData(url);
+			addPiece(decoded, unit);
+		},
+		[addPiece, unit],
+	);
+
+	/** Runs one import at a time; imports work in the empty editor, where `runExport` bails. */
+	const runImport = useCallback(
+		(task: () => Promise<void>) => {
+			if (importBusyRef.current) return;
+			importBusyRef.current = true;
+			void (async () => {
+				try {
+					await task();
+				} catch (error) {
+					console.error("QuickShot editor failed to import the image", error);
+					showToast("error", t("toast.importFailed"), error instanceof Error ? error.message : undefined);
+				} finally {
+					importBusyRef.current = false;
+				}
+			})();
+		},
+		[showToast],
+	);
+
+	const pasteFromClipboard = useCallback(
+		() =>
+			runImport(async () => {
+				const result = await window.electronAPI.importImageFromClipboard();
+				if (!result.success) {
+					if (!result.canceled) showToast("error", t("toast.pasteFailed"), importErrorDetail(result.code));
+					return;
+				}
+				await addImportedBytes(result.imageBytes);
+			}),
+		[addImportedBytes, importErrorDetail, runImport, showToast],
+	);
+
+	const importFromFile = useCallback(
+		() =>
+			runImport(async () => {
+				const result = await window.electronAPI.importImageFromFile();
+				if (!result.success) {
+					if (!result.canceled) showToast("error", t("toast.importFailed"), importErrorDetail(result.code));
+					return;
+				}
+				await addImportedBytes(result.imageBytes);
+			}),
+		[addImportedBytes, importErrorDetail, runImport, showToast],
+	);
+
+	// ── Reset ─────────────────────────────────────────────────────────────────
+	// One click empties the document and returns to the empty editor. The reset
+	// joins the undo history, so ⌘Z brings everything back; the confirmation
+	// dialog only guards the click, not the undo.
+	const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+
+	const resetDocument = useCallback(() => {
+		finishText();
+		cancelCrop();
+		setSelectedId(null);
+		setOcrOpen(false);
+		const nextDoc = resetEditorDoc(docRef.current);
+		docRef.current = nextDoc;
+		editableStitchRef.current = nextDoc.stitch;
+		setHistory((history) => pushHistory(history, nextDoc));
+	}, [cancelCrop, finishText]);
+
+	const requestReset = useCallback(() => {
+		if (hasEditorContent(docRef.current)) setConfirmResetOpen(true);
+		else resetDocument();
+	}, [resetDocument]);
+
+	const confirmReset = useCallback(() => {
+		setConfirmResetOpen(false);
+		resetDocument();
+	}, [resetDocument]);
+
 	const movePiece = useCallback(
 		(id: string, delta: -1 | 1) => {
 			const current = editableStitchRef.current;
@@ -888,6 +1024,18 @@ export function Editor() {
 		if (result && !result.success) showToast("error", t("stitch.failed"), t("toast.retry"));
 	}, [cancelCrop, finishText, showToast]);
 
+	const addImportedFiles = useCallback(async (files: File[]) => {
+		for (const file of files.filter((item) => item.type.startsWith("image/"))) {
+			const url = URL.createObjectURL(file);
+			try {
+				addPiece(await decodeImageData(url), unit);
+			} catch {
+				URL.revokeObjectURL(url);
+				showToast("error", t("stitch.failed"), t("toast.retry"));
+			}
+		}
+	}, [addPiece, showToast, unit]);
+
 	useEffect(() => {
 		const unsubscribe = window.electronAPI.onStitchPiece?.((payload) => {
 			void (async () => {
@@ -905,27 +1053,24 @@ export function Editor() {
 		return () => unsubscribe?.();
 	}, [addPiece, showToast, unit]);
 
-	// Images pasted or dropped onto the editor are stitched in too.
+	// Images pasted or dropped onto the editor are stitched in too; in the
+	// empty editor the same events bring the first image in.
 	useEffect(() => {
-		if (!image) return;
-		const addFiles = async (files: File[]) => {
-			for (const file of files) {
-				const url = URL.createObjectURL(file);
-				try {
-					addPiece(await decodeImageData(url), unit);
-				} catch {
-					URL.revokeObjectURL(url);
-				}
-			}
-		};
 		const imageFiles = (list: FileList | undefined | null) =>
 			[...(list ?? [])].filter((file) => file.type.startsWith("image/"));
 		const handlePaste = (event: ClipboardEvent) => {
 			if (isEditableTarget(event.target) || editingRef.current) return;
-			const files = imageFiles(event.clipboardData?.files);
+			// A bitmap paste (a copied image without a file) arrives as an item.
+			const files =
+				imageFiles(event.clipboardData?.files).length > 0
+					? imageFiles(event.clipboardData?.files)
+					: [...(event.clipboardData?.items ?? [])]
+							.filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+							.map((item) => item.getAsFile())
+							.filter((file): file is File => Boolean(file));
 			if (files.length === 0) return;
 			event.preventDefault();
-			void addFiles(files);
+			void addImportedFiles(files);
 		};
 		const handleDragOver = (event: DragEvent) => {
 			if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
@@ -933,7 +1078,7 @@ export function Editor() {
 		const handleDrop = (event: DragEvent) => {
 			event.preventDefault();
 			const files = imageFiles(event.dataTransfer?.files);
-			if (files.length > 0) void addFiles(files);
+			if (files.length > 0) void addImportedFiles(files);
 		};
 		window.addEventListener("paste", handlePaste);
 		window.addEventListener("dragover", handleDragOver);
@@ -943,7 +1088,7 @@ export function Editor() {
 			window.removeEventListener("dragover", handleDragOver);
 			window.removeEventListener("drop", handleDrop);
 		};
-	}, [addPiece, image, unit]);
+	}, [addImportedFiles]);
 
 	// ── Keyboard ──────────────────────────────────────────────────────────────
 	useEffect(() => {
@@ -958,12 +1103,15 @@ export function Editor() {
 					return;
 				}
 				event.preventDefault();
-				if (cropActive) cancelCrop();
+				if (confirmResetOpen) setConfirmResetOpen(false);
+				else if (cropActive) cancelCrop();
 				else if (ocrOpen) setOcrOpen(false);
 				else if (selectedId) setSelectedId(null);
 				else window.close();
 				return;
 			}
+			// The reset confirmation owns the keyboard until it is answered.
+			if (confirmResetOpen) return;
 			if (isEditableTarget(event.target)) return;
 			if (cropActive && event.key === "Enter" && !mod) {
 				event.preventDefault();
@@ -1096,6 +1244,7 @@ export function Editor() {
 		cancelCrop,
 		captureForStitch,
 		commit,
+		confirmResetOpen,
 		copyCloses,
 		copyImage,
 		cropActive,
@@ -1168,11 +1317,14 @@ export function Editor() {
 				inspectorOpen={inspectorOpen}
 				onToggleInspector={toggleInspector}
 				onStitch={() => void captureForStitch()}
+				onPasteFromClipboard={pasteFromClipboard}
+				onImportFromFile={importFromFile}
+				onReset={requestReset}
 				styleBar={styleBarFloats ? null : contextBar}
 				styleBarProbes={styleBarProbes}
 				onStyleBarModeChange={setStyleBarMode}
 			/>
-			<div className="flex min-h-0 flex-1">
+			<div className="relative flex min-h-0 flex-1">
 				<Stage
 					ref={stageRef}
 					image={image}
@@ -1201,15 +1353,49 @@ export function Editor() {
 				>
 					{styleBarFloats && contextBar}
 				</Stage>
+				{!image && (
+					<div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-6">
+						<div className="qs-no-drag pointer-events-auto flex w-full max-w-sm flex-col items-center gap-4 rounded-[16px] border border-[var(--qs-border)] bg-[var(--qs-panel-raised)] px-8 py-7 text-center shadow-[0_8px_28px_rgba(0,0,0,0.18)]">
+							<Images size={36} strokeWidth={1.5} className="text-[var(--qs-text-3)]" />
+							<div>
+								<p className="text-[15px] font-semibold">{t("empty.title")}</p>
+								<p className="mt-1.5 text-[12px] leading-[1.5] text-[var(--qs-text-3)]">{t("empty.hint")}</p>
+							</div>
+							<div className="flex items-center gap-2">
+								<button
+									type="button"
+									onClick={pasteFromClipboard}
+									className="flex h-9 items-center gap-2 rounded-[9px] bg-[var(--qs-primary)] px-4 text-[13px] font-semibold text-[var(--qs-primary-text)] shadow-[0_1px_2px_rgba(0,0,0,0.16)] transition-[background-color] duration-100 hover:bg-[var(--qs-primary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--qs-select)]"
+								>
+									<ClipboardPaste size={15} strokeWidth={2} />
+									{t("empty.paste")}
+								</button>
+								<button
+									type="button"
+									onClick={importFromFile}
+									className="flex h-9 items-center gap-2 rounded-[9px] border border-[var(--qs-border)] bg-[var(--qs-field)] px-4 text-[13px] font-medium text-[var(--qs-text)] transition-colors hover:border-[var(--qs-border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--qs-select)]"
+								>
+									<FolderOpen size={15} strokeWidth={1.75} />
+									{t("empty.import")}
+								</button>
+							</div>
+						</div>
+					</div>
+				)}
 				<TextExtractionPanel
 					open={ocrOpen}
 					onClose={closeOcr}
 					onExtract={extractText}
 					onCopyText={copyText}
 				/>
-				{inspectorOpen && !cropActive && (
+				{inspectorOpen && image && !cropActive && (
 					<Inspector
 						settings={settings}
+						presets={stylePresets}
+						onApplyPreset={applyStylePreset}
+						onCreatePreset={createStylePreset}
+						onRenamePreset={renameStylePreset}
+						onDeletePreset={deleteStylePreset}
 						onChange={updateSettings}
 						onWatermarkChange={updateWatermark}
 						outputSize={outputSize}
@@ -1236,6 +1422,40 @@ export function Editor() {
 				)}
 			</div>
 			{toast && <Toast toast={toast} />}
+			{confirmResetOpen && (
+				<div
+					className="absolute inset-0 z-40 flex items-center justify-center bg-black/40 px-6"
+					onClick={() => setConfirmResetOpen(false)}
+				>
+					<div
+						role="alertdialog"
+						aria-modal="true"
+						aria-label={t("reset.title")}
+						className="qs-no-drag w-full max-w-sm rounded-[16px] border border-[var(--qs-border)] bg-[var(--qs-panel-raised)] px-6 py-5 shadow-[0_12px_36px_rgba(0,0,0,0.3)]"
+						onClick={(event) => event.stopPropagation()}
+					>
+						<p className="text-[15px] font-semibold">{t("reset.title")}</p>
+						<p className="mt-1.5 text-[12px] leading-[1.5] text-[var(--qs-text-3)]">{t("reset.detail")}</p>
+						<div className="mt-4 flex items-center justify-end gap-2">
+							<button
+								type="button"
+								onClick={() => setConfirmResetOpen(false)}
+								className="flex h-8 items-center rounded-[8px] border border-[var(--qs-border)] bg-[var(--qs-field)] px-3.5 text-[12px] font-medium text-[var(--qs-text)] transition-colors hover:border-[var(--qs-border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--qs-select)]"
+							>
+								{t("reset.cancel")}
+							</button>
+							<button
+								type="button"
+								autoFocus
+								onClick={confirmReset}
+								className="flex h-8 items-center rounded-[8px] bg-[var(--qs-danger)] px-3.5 text-[12px] font-semibold text-white transition-opacity duration-100 hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--qs-select)]"
+							>
+								{t("reset.confirm")}
+							</button>
+						</div>
+					</div>
+				</div>
+			)}
 		</div>
 	);
 }

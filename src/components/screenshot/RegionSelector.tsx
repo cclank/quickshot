@@ -36,10 +36,10 @@ import { clipAnnotationsToCrop } from "@/editor/overlayAnnotations";
 import {
 	DEFAULT_TOOL_STYLE,
 	type ToolStyle,
-	TOOL_ORDER,
+	CAPTURE_TOOL_ORDER,
 	normalizeToolStyle,
 } from "@/editor/presets";
-import { loadTool, loadToolStyle, saveTool, saveToolStyle } from "@/editor/persistence";
+import { loadToolStyle, saveToolStyle } from "@/editor/persistence";
 import { applyStyleToAnnotation, styleFromAnnotation } from "@/editor/styleMapping";
 import { measureTextAnnotation } from "@/editor/textLayout";
 import type {
@@ -49,7 +49,6 @@ import type {
 	TextAnnotation,
 	Tool,
 } from "@/editor/types";
-import { readStoredJson, writeStoredJson } from "@/lib/storage";
 import { t } from "@/lib/i18n";
 import { bindingLabel, commandFor, useKeymap } from "@/lib/keymap";
 import { createFrameObjectUrl } from "@/lib/pngBytes";
@@ -65,6 +64,7 @@ import {
 	getClampedSelectionRect,
 	selectionCursor,
 	selectionHandleAt,
+	shouldStageDetectedWindow,
 } from "@/lib/selectionGeometry";
 
 /**
@@ -83,6 +83,8 @@ import {
 type Drag = { anchor: Point2; current: Point2; moved: boolean };
 /** A selection being moved or resized: what was grabbed, where, and the selection then. */
 type Adjust = { handle: SelectionHandle; start: Point2; origin: SelectionRect };
+type SelectionTarget = { target: DetectedWindow | null; detectedWindow: boolean; pristine: boolean };
+type SelectionIntent = "edit" | "ocr" | "copy" | "save" | "pin";
 
 type OverlayState = {
 	pointer: Point2 | null;
@@ -122,7 +124,6 @@ const HANDLE_RADIUS = 4;
 const HIT_TOLERANCE_CSS = 6;
 const MOVE_THRESHOLD_CSS = 3;
 const MAX_ANNOTATION_CANVAS_DIMENSION = 8192;
-const TOOL_KEY = "quickshot.overlay-tool.v1";
 
 const IDLE_STATE: OverlayState = {
 	pointer: null,
@@ -135,15 +136,6 @@ const IDLE_STATE: OverlayState = {
 
 function screenSize() {
 	return { width: window.innerWidth, height: window.innerHeight };
-}
-
-function loadOverlayTool(): Tool {
-	const stored = readStoredJson(TOOL_KEY);
-	return TOOL_ORDER.includes(stored as Tool) ? (stored as Tool) : "arrow";
-}
-
-function saveOverlayTool(tool: Tool) {
-	writeStoredJson(TOOL_KEY, tool);
 }
 
 function loadImageElement(image: HTMLImageElement, source: string) {
@@ -309,6 +301,28 @@ async function canvasToPngBytes(canvas: HTMLCanvasElement): Promise<Uint8Array |
 	return new Uint8Array(await blob.arrayBuffer());
 }
 
+async function imageBytesToCanvas(bytes: Uint8Array): Promise<HTMLCanvasElement | null> {
+	const image = new Image();
+	const objectUrl = createFrameObjectUrl(bytes, "image/png");
+	const loading = loadImageElement(image, objectUrl);
+	try {
+		await loading.promise;
+	} catch {
+		return null;
+	} finally {
+		loading.cancel();
+		URL.revokeObjectURL(objectUrl);
+	}
+	if (image.naturalWidth <= 0 || image.naturalHeight <= 0) return null;
+	const canvas = document.createElement("canvas");
+	canvas.width = image.naturalWidth;
+	canvas.height = image.naturalHeight;
+	const context = canvas.getContext("2d");
+	if (!context) return null;
+	context.drawImage(image, 0, 0);
+	return canvas;
+}
+
 /**
  * The selected pixels with the overlay's marks already painted in, in frozen
  * frame pixels. Copy, save and pin all hand out this composed image.
@@ -371,7 +385,9 @@ export function RegionSelector() {
 	const scrollModeRef = useRef(false);
 	/** The session's double-click behaviour: copy the selection, or open the editor. */
 	const doubleClickCopyRef = useRef(false);
+	const detectedWindowClickCopyRef = useRef(false);
 	const styledCopyRef = useRef(false);
+	const selectionTargetRef = useRef<SelectionTarget | null>(null);
 	const [scrollMode, setScrollModeState] = useState(false);
 	const setScrollMode = useCallback((enabled: boolean) => {
 		scrollModeRef.current = enabled;
@@ -379,7 +395,7 @@ export function RegionSelector() {
 	}, []);
 
 	// ── Annotation editing ────────────────────────────────────────────────────
-	const [tool, setToolState] = useState<Tool>(loadOverlayTool);
+	const [tool, setToolState] = useState<Tool>("select");
 	const [toolStyle, setToolStyle] = useState<ToolStyle>(loadToolStyle);
 	const [history, setHistory] = useState<History<Annotation[]>>(() => createHistory<Annotation[]>([]));
 	const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -395,7 +411,6 @@ export function RegionSelector() {
 	const [hoverId, setHoverId] = useState<string | null>(null);
 
 	useEffect(() => saveToolStyle(toolStyle), [toolStyle]);
-	useEffect(() => saveOverlayTool(tool), [tool]);
 
 	useEffect(
 		() => () => {
@@ -411,6 +426,7 @@ export function RegionSelector() {
 	}, []);
 
 	const commit = useCallback((next: Annotation[], options?: { coalesceKey?: string }) => {
+		if (selectionTargetRef.current) selectionTargetRef.current.pristine = false;
 		setHistory((current) => {
 			const present = current.present;
 			if (next === present) return current;
@@ -602,6 +618,8 @@ export function RegionSelector() {
 		scrollAvailableRef.current = false;
 		scrollModeRef.current = false;
 		doubleClickCopyRef.current = false;
+		detectedWindowClickCopyRef.current = false;
+		selectionTargetRef.current = null;
 		styledCopyRef.current = false;
 		setScrollModeState(false);
 		if (clearActiveSession) activeSessionIdRef.current = null;
@@ -633,6 +651,7 @@ export function RegionSelector() {
 		setEditing(null);
 		setHoverId(null);
 		setHistory(createHistory<Annotation[]>([]));
+		setToolState("select");
 	}, []);
 
 	const sizeOverlayCanvas = useCallback(() => {
@@ -655,6 +674,7 @@ export function RegionSelector() {
 			scroll?: boolean;
 			scrollAvailable?: boolean;
 			doubleClickCopy?: boolean;
+			detectedWindowClickCopy?: boolean;
 			styledCopy?: boolean;
 		}) => {
 			if (
@@ -671,6 +691,7 @@ export function RegionSelector() {
 			activeSessionIdRef.current = payload.sessionId;
 			scrollAvailableRef.current = Boolean(payload.scrollAvailable);
 			doubleClickCopyRef.current = Boolean(payload.doubleClickCopy);
+			detectedWindowClickCopyRef.current = Boolean(payload.detectedWindowClickCopy);
 			styledCopyRef.current = Boolean(payload.styledCopy);
 			setScrollMode(Boolean(payload.scroll && payload.scrollAvailable));
 			let imageLoadCancel: (() => void) | null = null;
@@ -784,7 +805,7 @@ export function RegionSelector() {
 	 * along for the editor to keep editing.
 	 */
 	const submit = useCallback(
-		async (rect: SelectionRect, target: DetectedWindow | null, intent: "edit" | "copy" | "save" | "pin" = "edit") => {
+		async (rect: SelectionRect, target: DetectedWindow | null, intent: SelectionIntent = "edit") => {
 			const state = stateRef.current;
 			const image = sourceImageRef.current;
 			const sessionId = activeSessionIdRef.current;
@@ -816,13 +837,34 @@ export function RegionSelector() {
 				let croppedImageBytes: Uint8Array | undefined;
 				let composedImageBytes: Uint8Array | undefined;
 				let annotationsPayload: Annotation[] | undefined;
+				let actionWindowId = target?.id;
 
-				if (intent === "edit") {
+				if ((intent === "copy" || intent === "save") && target?.id && list.length === 0) {
+					const cleanWindow = await window.electronAPI.captureDetectedWindow?.(sessionId, target.id);
+					if (cleanWindow?.success) {
+						const cleanCanvas = await imageBytesToCanvas(cleanWindow.imageBytes);
+						if (cleanCanvas) {
+							croppedImageBytes = (await canvasToPngBytes(cleanCanvas)) ?? undefined;
+							if (styledCopyRef.current) {
+								try {
+									composedImageBytes = (await renderStyledCopy(cleanCanvas, Math.min(4, Math.max(1, cleanCanvas.width / Math.max(1, rect.width))))) ?? undefined;
+								} catch (error) {
+									console.error("QuickShot could not render the styled window copy", error);
+								}
+							}
+							cleanCanvas.width = 0;
+							cleanCanvas.height = 0;
+							actionWindowId = undefined;
+						}
+					}
+				}
+
+				if (intent === "edit" || intent === "ocr") {
 					// The editor receives the raw crop plus the marks, so they stay editable.
 					if (!target?.id && list.length > 0) {
 						annotationsPayload = clipAnnotationsToCrop(list, crop, measureTextAnnotation);
 					}
-				} else if (!target?.id || list.length > 0) {
+				} else if (!croppedImageBytes && (!target?.id || list.length > 0)) {
 					const baked = bakeAnnotatedCrop(image, crop, list);
 					if (baked) {
 						croppedImageBytes = (await canvasToPngBytes(baked)) ?? undefined;
@@ -842,7 +884,7 @@ export function RegionSelector() {
 					sessionId,
 					action: intent === "edit" ? (scroll ? "scroll" : "edit") : intent,
 					rect: pixels,
-					windowId: scroll || intent !== "edit" ? undefined : target?.id,
+					windowId: scroll ? undefined : actionWindowId,
 					croppedImageBytes,
 					composedImageBytes,
 					annotations: annotationsPayload,
@@ -861,26 +903,24 @@ export function RegionSelector() {
 		[scheduleRender],
 	);
 
-	/** Opens the selection in the editor, carrying the marks along. */
-	const confirmSelection = useCallback(() => {
+	/** Completes the current selection through one of the overlay actions. */
+	const submitCurrentSelection = useCallback((intent: SelectionIntent) => {
 		finishEditing();
 		const selection = stateRef.current.selection;
-		if (selection) void submit(selection, null);
+		if (selection) {
+			const origin = selectionTargetRef.current;
+			void submit(selection, origin?.pristine ? origin.target : null, intent);
+		}
 	}, [finishEditing, submit]);
+
+	/** Opens the selection in the editor, carrying the marks along. */
+	const confirmSelection = useCallback(() => submitCurrentSelection("edit"), [submitCurrentSelection]);
 
 	/** Copies the selection straight to the clipboard, marks included. */
-	const copySelection = useCallback(() => {
-		finishEditing();
-		const selection = stateRef.current.selection;
-		if (selection) void submit(selection, null, "copy");
-	}, [finishEditing, submit]);
+	const copySelection = useCallback(() => submitCurrentSelection("copy"), [submitCurrentSelection]);
 
 	/** Saves the selection straight to Downloads, marks included. */
-	const saveSelection = useCallback(() => {
-		finishEditing();
-		const selection = stateRef.current.selection;
-		if (selection) void submit(selection, null, "save");
-	}, [finishEditing, submit]);
+	const saveSelection = useCallback(() => submitCurrentSelection("save"), [submitCurrentSelection]);
 
 	/** Drops the selection and its marks, back to choosing a window or drawing an area. */
 	const clearSelection = useCallback(() => {
@@ -888,6 +928,7 @@ export function RegionSelector() {
 		clearAnnotations();
 		const state = stateRef.current;
 		state.selection = null;
+		selectionTargetRef.current = null;
 		state.adjust = null;
 		state.hoverWindow = state.pointer ? hoverTargetAt(state.pointer) : null;
 		scheduleRender();
@@ -919,7 +960,7 @@ export function RegionSelector() {
 				const command = commandFor(keymapRef.current, event, "editor");
 				if (command?.startsWith("tool.")) {
 					const next = command.slice("tool.".length) as Tool;
-					if (TOOL_ORDER.includes(next)) {
+					if (CAPTURE_TOOL_ORDER.includes(next)) {
 						event.preventDefault();
 						setTool(next);
 						return;
@@ -954,6 +995,7 @@ export function RegionSelector() {
 				}
 				const start = { x: 0, y: 0 };
 				state.selection = adjustSelection(state.selection, "move", start, { x: nudge[0], y: nudge[1] }, screenSize());
+				if (selectionTargetRef.current) selectionTargetRef.current.pristine = false;
 				scheduleRender();
 				return;
 			}
@@ -964,7 +1006,9 @@ export function RegionSelector() {
 				commandFor(keymapRef.current, event, "overlay") === "overlay.scroll"
 			) {
 				event.preventDefault();
-				setScrollMode(!scrollModeRef.current);
+				const enabled = !scrollModeRef.current;
+				setScrollMode(enabled);
+				if (enabled && !state.adjust && !state.drag) confirmSelection();
 			}
 		};
 		window.addEventListener("keydown", handleKeyDown);
@@ -1220,13 +1264,19 @@ export function RegionSelector() {
 		const drag = state.drag;
 		if (state.adjust) {
 			const { origin, handle, start } = state.adjust;
-			state.selection = adjustSelection(origin, handle, start, point, screenSize());
+			const next = adjustSelection(origin, handle, start, point, screenSize());
+			if (selectionTargetRef.current && (
+				next.x !== origin.x || next.y !== origin.y ||
+				next.width !== origin.width || next.height !== origin.height
+			)) selectionTargetRef.current.pristine = false;
+			state.selection = next;
 		} else if (drag) {
 			drag.current = point;
 			if (!drag.moved && Math.hypot(point.x - drag.anchor.x, point.y - drag.anchor.y) >= CLICK_SLOP) {
 				drag.moved = true;
 				state.hoverWindow = null;
 				state.selection = null;
+				selectionTargetRef.current = null;
 			}
 		} else if (!state.selection) {
 			state.hoverWindow = hoverTargetAt(point);
@@ -1291,9 +1341,11 @@ export function RegionSelector() {
 		if (!drag || state.submitting) return;
 		state.drag = null;
 		if (drag.moved) {
-			// The area stays selected, to adjust and annotate before it is captured.
 			const rect = dragRect(drag);
-			if (rect.width >= MIN_SELECTION && rect.height >= MIN_SELECTION) state.selection = rect;
+			if (rect.width >= MIN_SELECTION && rect.height >= MIN_SELECTION) {
+				state.selection = rect;
+				if (scrollModeRef.current) void submit(rect, null);
+			}
 			scheduleRender();
 			return;
 		}
@@ -1304,11 +1356,23 @@ export function RegionSelector() {
 		}
 		// A click captures the window under the pointer, or the whole screen.
 		const target = findWindowAt(windowsRef.current, drag.anchor);
+		if (target && shouldStageDetectedWindow(target, detectedWindowClickCopyRef.current, scrollModeRef.current)) {
+			state.selection = { x: target.x, y: target.y, width: target.width, height: target.height };
+			state.hoverWindow = null;
+			selectionTargetRef.current = { target, detectedWindow: true, pristine: true };
+			// Keep the same neutral selection tool used by the existing area flow;
+			// the shared double-click setting decides whether the next double-click
+			// copies or opens the editor.
+			setToolState("select");
+			scheduleRender();
+			return;
+		}
 		void submit(target ?? { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight }, target);
 	};
 
 	const handleDoubleClick = (event: React.MouseEvent<HTMLDivElement>) => {
 		const state = stateRef.current;
+		if (state.submitting) return;
 		const selection = state.selection;
 		if (!selection) return;
 		if (selectionHandleAt(selection, { x: event.clientX, y: event.clientY }) !== "move") return;
@@ -1393,13 +1457,18 @@ export function RegionSelector() {
 	const hovered = dragging ? null : view.hoverWindow;
 	const labelTarget = dragging ?? hovered;
 	const selection = view.drag?.moved ? null : view.selection;
+	const selectionHandle = view.adjust?.handle ?? (
+		selection && view.pointer ? selectionHandleAt(selection, view.pointer) : null
+	);
 	const cursor = !imageReady
 		? "wait"
 		: view.submitting
 			? "progress"
-			: tool !== "select" && selection
-				? toolCursor(tool)
-				: "crosshair";
+			: selectionHandle && selectionHandle !== "move"
+				? selectionCursor(selectionHandle)
+				: tool !== "select" && selection
+						? toolCursor(tool)
+						: "crosshair";
 	const labelPosition = labelTarget
 		? {
 				left: Math.min(Math.max(6, labelTarget.x + 4), window.innerWidth - 220),
@@ -1418,6 +1487,8 @@ export function RegionSelector() {
 			className="fixed inset-0 select-none overflow-hidden"
 			data-quickshot-annotations={annotations.length}
 			data-quickshot-tool={tool}
+			data-quickshot-selection-origin={selectionTargetRef.current?.detectedWindow ? "window" : selection ? "area" : "none"}
+			data-quickshot-pristine={selectionTargetRef.current?.pristine ?? false}
 			style={{
 				cursor,
 				background: imageReady ? "transparent" : "rgba(0,0,0,0.001)",
@@ -1487,6 +1558,7 @@ export function RegionSelector() {
 
 			{selection && !view.submitting && !view.adjust && (
 				<OverlayToolbar
+					selection={selection}
 					tool={tool}
 					onToolChange={setTool}
 					style={effectiveStyle}
@@ -1503,6 +1575,7 @@ export function RegionSelector() {
 					scrollMode={scrollMode}
 					onCancel={() => void cancel()}
 					onCopy={copySelection}
+					onOcr={() => submitCurrentSelection("ocr")}
 					onSave={saveSelection}
 					onConfirm={confirmSelection}
 				/>
