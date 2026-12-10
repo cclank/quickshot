@@ -280,7 +280,7 @@ const zh = {
 	"settings.copyCloses": "复制后关闭编辑器",
 	"settings.copyClosesHint": "关闭后，复制会保留编辑器；{key} 始终复制并关闭。",
 	"settings.doubleClickCopy": "双击仅复制",
-	"settings.doubleClickCopyHint": "开启后，双击选区直接复制；关闭时，双击进入编辑器。",
+	"settings.doubleClickCopyHint": "开启后，双击选区或窗口直接复制；关闭时，双击进入编辑器。",
 	"settings.trayClickCaptures": "左键点击图标立即截图",
 	"settings.trayClickCapturesHint": "关闭后，左键点击菜单栏图标只打开菜单，从菜单选择截图开始。",
 	"settings.styledCopy": "快速复制带样式",
@@ -605,7 +605,7 @@ const en: Record<MessageKey, string> = {
 	"settings.copyClosesHint": "When off, copying keeps the editor open; {key} always copies and closes.",
 	"settings.doubleClickCopy": "Double-Click Copies Only",
 	"settings.doubleClickCopyHint":
-		"When on, double-clicking the selection copies it directly; when off, it opens the editor.",
+		"When on, double-clicking a selection or window copies it directly; when off, it opens the editor.",
 	"settings.trayClickCaptures": "Left-Click Tray Captures",
 	"settings.trayClickCapturesHint":
 		"When off, left-clicking the tray icon only opens the menu; capture starts from the menu item.",

@@ -49,6 +49,9 @@ const OUTLINE = {
 } as const;
 const MIN_SELECTION = 4;
 const CLICK_SLOP = 4;
+// Windows' default double-click interval is 500 ms; opening the editor
+// earlier would prevent a valid second click from reaching dblclick.
+const DOUBLE_CLICK_MS = 500;
 const DECODE_GRACE_MS = 250;
 const HANDLE_RADIUS = 4;
 
@@ -245,14 +248,25 @@ export function RegionSelector() {
 	keymapRef.current = keymap;
 	const scrollAvailableRef = useRef(false);
 	const scrollModeRef = useRef(false);
-	/** The session's double-click behaviour: copy the selection, or open the editor. */
+	/** The session's double-click behaviour: copy the selection or window, or open the editor. */
 	const doubleClickCopyRef = useRef(false);
 	const styledCopyRef = useRef(false);
-	const [scrollMode, setScrollModeState] = useState(false);
-	const setScrollMode = useCallback((enabled: boolean) => {
-		scrollModeRef.current = enabled;
-		setScrollModeState(enabled);
+	const windowClickTimerRef = useRef<number | null>(null);
+	const clearPendingWindowClick = useCallback(() => {
+		if (windowClickTimerRef.current !== null) {
+			window.clearTimeout(windowClickTimerRef.current);
+			windowClickTimerRef.current = null;
+		}
 	}, []);
+	const [scrollMode, setScrollModeState] = useState(false);
+	const setScrollMode = useCallback(
+		(enabled: boolean) => {
+			clearPendingWindowClick();
+			scrollModeRef.current = enabled;
+			setScrollModeState(enabled);
+		},
+		[clearPendingWindowClick],
+	);
 
 	useEffect(
 		() => () => {
@@ -308,36 +322,40 @@ export function RegionSelector() {
 		[hoverTargetAt, scheduleRender],
 	);
 
-	const clearRegionSession = useCallback((clearActiveSession = true) => {
-		if (frameRef.current !== null) {
-			cancelAnimationFrame(frameRef.current);
-			frameRef.current = null;
-		}
-		stateRef.current = { ...IDLE_STATE };
-		setView(stateRef.current);
-		scrollAvailableRef.current = false;
-		scrollModeRef.current = false;
-		doubleClickCopyRef.current = false;
-		styledCopyRef.current = false;
-		setScrollModeState(false);
-		if (clearActiveSession) activeSessionIdRef.current = null;
-		windowsRef.current = [];
-		windowsReadyRef.current = false;
-		setImageReady(false);
-		cancelImageLoadRef.current?.();
-		cancelImageLoadRef.current = null;
-		sourceImageRef.current?.removeAttribute("src");
-		if (sourceObjectUrlRef.current) {
-			URL.revokeObjectURL(sourceObjectUrlRef.current);
-			sourceObjectUrlRef.current = null;
-		}
-		const canvas = overlayCanvasRef.current;
-		if (canvas) {
-			canvas.width = 0;
-			canvas.height = 0;
-		}
-		drawnKeyRef.current = "";
-	}, []);
+	const clearRegionSession = useCallback(
+		(clearActiveSession = true) => {
+			clearPendingWindowClick();
+			if (frameRef.current !== null) {
+				cancelAnimationFrame(frameRef.current);
+				frameRef.current = null;
+			}
+			stateRef.current = { ...IDLE_STATE };
+			setView(stateRef.current);
+			scrollAvailableRef.current = false;
+			scrollModeRef.current = false;
+			doubleClickCopyRef.current = false;
+			styledCopyRef.current = false;
+			setScrollModeState(false);
+			if (clearActiveSession) activeSessionIdRef.current = null;
+			windowsRef.current = [];
+			windowsReadyRef.current = false;
+			setImageReady(false);
+			cancelImageLoadRef.current?.();
+			cancelImageLoadRef.current = null;
+			sourceImageRef.current?.removeAttribute("src");
+			if (sourceObjectUrlRef.current) {
+				URL.revokeObjectURL(sourceObjectUrlRef.current);
+				sourceObjectUrlRef.current = null;
+			}
+			const canvas = overlayCanvasRef.current;
+			if (canvas) {
+				canvas.width = 0;
+				canvas.height = 0;
+			}
+			drawnKeyRef.current = "";
+		},
+		[clearPendingWindowClick],
+	);
 
 	const sizeOverlayCanvas = useCallback(() => {
 		const canvas = overlayCanvasRef.current;
@@ -437,6 +455,7 @@ export function RegionSelector() {
 	}, [applyWindows, clearRegionSession, setScrollMode, sizeOverlayCanvas]);
 
 	const cancel = useCallback(async () => {
+		clearPendingWindowClick();
 		const sessionId = activeSessionIdRef.current;
 		if (sessionId === null) return;
 		try {
@@ -445,7 +464,7 @@ export function RegionSelector() {
 		} catch (error) {
 			console.error("QuickShot region session cancellation failed", error);
 		}
-	}, [clearRegionSession]);
+	}, [clearPendingWindowClick, clearRegionSession]);
 
 	useEffect(() => {
 		// Safety net: end the session if the overlay really went away, but ignore
@@ -489,6 +508,7 @@ export function RegionSelector() {
 	 * background, frame and watermark) so the clipboard holds the finished
 	 * picture; clicked windows keep their raw capture, since the styled render
 	 * wraps frozen-frame pixels the window image would not match.
+	 * A window copy also requests its own pixels instead of that frozen crop.
 	 */
 	const submit = useCallback(
 		async (rect: SelectionRect, target: DetectedWindow | null, intent: "edit" | "copy" = "edit") => {
@@ -589,6 +609,7 @@ export function RegionSelector() {
 			const state = stateRef.current;
 			if (event.key === "Escape") {
 				event.preventDefault();
+				clearPendingWindowClick();
 				if (state.selection && !state.submitting) clearSelection();
 				else void cancel();
 				return;
@@ -623,13 +644,14 @@ export function RegionSelector() {
 		};
 		window.addEventListener("keydown", handleKeyDown);
 		return () => window.removeEventListener("keydown", handleKeyDown);
-	}, [cancel, clearSelection, confirmSelection, imageReady, scheduleRender, setScrollMode]);
+	}, [cancel, clearPendingWindowClick, clearSelection, confirmSelection, imageReady, scheduleRender, setScrollMode]);
 
 	// ── Pointer ───────────────────────────────────────────────────────────────
 	const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
 		const state = stateRef.current;
 		if (!imageReady || state.submitting) return;
 		if (event.button === 2) {
+			clearPendingWindowClick();
 			if (state.selection) clearSelection();
 			else void cancel();
 			return;
@@ -662,6 +684,7 @@ export function RegionSelector() {
 		} else if (drag) {
 			drag.current = point;
 			if (!drag.moved && Math.hypot(point.x - drag.anchor.x, point.y - drag.anchor.y) >= CLICK_SLOP) {
+				clearPendingWindowClick();
 				drag.moved = true;
 				state.hoverWindow = null;
 				state.selection = null;
@@ -698,17 +721,43 @@ export function RegionSelector() {
 			return;
 		}
 		// A click captures the window under the pointer, or the whole screen.
-		const target = findWindowAt(windowsRef.current, drag.anchor);
+		const target = hoverTargetAt(drag.anchor);
+		if (target && doubleClickCopyRef.current && !scrollModeRef.current) {
+			// With double-click copy on, wait for a possible second click before
+			// opening the editor. Starting a drag, cancelling, or toggling scroll cancels it.
+			// The interval matches Windows' default, so the native event arrives first.
+			clearPendingWindowClick();
+			windowClickTimerRef.current = window.setTimeout(() => {
+				windowClickTimerRef.current = null;
+				const current = stateRef.current;
+				if (current.drag || current.selection || current.adjust || current.submitting || scrollModeRef.current) {
+					return;
+				}
+				void submit(target, target);
+			}, DOUBLE_CLICK_MS);
+			return;
+		}
 		void submit(target ?? { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight }, target);
 	};
 
 	const handleDoubleClick = (event: React.MouseEvent<HTMLDivElement>) => {
-		const selection = stateRef.current.selection;
-		if (selection && selectionHandleAt(selection, { x: event.clientX, y: event.clientY }) === "move") {
-			// Most captures are pasted straight away, so the setting lets a
-			// double-click skip the editor; by default it opens QuickShot.
-			if (doubleClickCopyRef.current && !scrollModeRef.current) copySelection();
-			else confirmSelection();
+		const state = stateRef.current;
+		if (!imageReady || state.submitting) return;
+		const point = { x: event.clientX, y: event.clientY };
+		const selection = state.selection;
+		if (selection) {
+			if (selectionHandleAt(selection, point)) {
+				// Most captures are pasted straight away, so the setting lets a
+				// double-click skip the editor; by default it opens QuickShot.
+				if (doubleClickCopyRef.current && !scrollModeRef.current) copySelection();
+				else confirmSelection();
+			}
+			return;
+		}
+		const target = hoverTargetAt(point);
+		if (target && doubleClickCopyRef.current && !scrollModeRef.current) {
+			clearPendingWindowClick();
+			void submit(target, target, "copy");
 		}
 	};
 
