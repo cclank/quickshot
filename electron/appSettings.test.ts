@@ -30,6 +30,15 @@ describe("normalizeAppSettings", () => {
 		expect(normalizeAppSettings({ overlayDoubleClickCopy: "yes" }).overlayDoubleClickCopy).toBe(false);
 	});
 
+	it("keeps detected-window click copy off by default and validates it", () => {
+		expect(DEFAULT_APP_SETTINGS.overlayDetectedWindowClickCopy).toBe(false);
+		expect(normalizeAppSettings({}).overlayDetectedWindowClickCopy).toBe(false);
+		expect(normalizeAppSettings({ overlayDetectedWindowClickCopy: true }).overlayDetectedWindowClickCopy).toBe(true);
+		for (const value of ["true", 1, null, {}]) {
+			expect(normalizeAppSettings({ overlayDetectedWindowClickCopy: value }).overlayDetectedWindowClickCopy).toBe(false);
+		}
+	});
+
 	it("starts a capture on tray left-click by default", () => {
 		expect(DEFAULT_APP_SETTINGS.trayClickCaptures).toBe(true);
 		expect(normalizeAppSettings({}).trayClickCaptures).toBe(true);

@@ -33,6 +33,8 @@ import {
 	acceleratorLabel,
 	normalizeAccelerator,
 } from "../src/lib/accelerator";
+import { sanitizeAnnotations } from "../src/editor/annotationPayload";
+import type { Annotation } from "../src/editor/types";
 import { type AgentEvent, type AgentResponse, CaptureAgent } from "./captureAgent";
 import { type BundleStamp, bundleFromExecutable, shouldHandOver } from "./handOver";
 import { findOpaqueBounds, getWindowCaptureArguments } from "./windowCapture";
@@ -252,6 +254,11 @@ type RegionCaptureSession = {
 	mimeType: FrameMimeType;
 	/** Opens the overlay in scrolling-capture mode. */
 	scroll: boolean;
+	/** Settings captured with this session, so a delayed renderer cannot see newer values. */
+	detectedWindowClickCopy: boolean;
+	doubleClickCopy: boolean;
+	styledCopy: boolean;
+	stitchCapture: boolean;
 };
 
 type FrameMimeType = "image/png" | "image/jpeg";
@@ -302,6 +309,10 @@ let screenshotPreviewWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let screenshotCroppedBuffer: Buffer | null = null;
 let screenshotCroppedScaleFactor = 1;
+/** Marks the overlay drew, handed to the editor so they stay editable. */
+let screenshotCroppedAnnotations: Annotation[] = [];
+/** Opens text extraction as soon as the pending capture reaches the editor. */
+let screenshotPreviewOpenOcr = false;
 let sparePreviewWindow: BrowserWindow | null = null;
 let sparePreviewTimer: NodeJS.Timeout | null = null;
 let appSettings: AppSettings = { ...DEFAULT_APP_SETTINGS };
@@ -1226,8 +1237,10 @@ function toIpcRegionCaptureSession(sessionData: RegionCaptureSession) {
 		mimeType: sessionData.mimeType,
 		scroll: sessionData.scroll,
 		scrollAvailable: isScrollCaptureAvailable(),
-		doubleClickCopy: appSettings.overlayDoubleClickCopy,
-		styledCopy: appSettings.overlayStyledCopy,
+		doubleClickCopy: sessionData.doubleClickCopy,
+		detectedWindowClickCopy: sessionData.detectedWindowClickCopy,
+		styledCopy: sessionData.styledCopy,
+		stitchCapture: sessionData.stitchCapture,
 	};
 }
 
@@ -2211,7 +2224,11 @@ function recycleIdleWindows() {
 	}
 }
 
-function openPreviewForImage(imageBuffer: Buffer): boolean {
+function openPreviewForImage(
+	imageBuffer: Buffer,
+	annotations: Annotation[] = [],
+	options: { openOcr?: boolean } = {},
+): boolean {
 	if (!isValidCapturePngPayload(imageBuffer)) {
 		writeDiagnostic("preview-image-rejected");
 		return false;
@@ -2253,6 +2270,7 @@ function openPreviewForImage(imageBuffer: Buffer): boolean {
 			clearPreviewReadyTimer();
 			screenshotPreviewWindow = null;
 			screenshotCroppedBuffer = null;
+			screenshotCroppedAnnotations = [];
 		}
 		if (pendingPreviewSessionId === sessionId) {
 			pendingPreviewSessionId = null;
@@ -2286,6 +2304,8 @@ function openPreviewForImage(imageBuffer: Buffer): boolean {
 	activeCaptureSessionId = sessionId;
 	screenshotCroppedBuffer = imageBuffer;
 	screenshotCroppedScaleFactor = scaleFactor;
+	screenshotCroppedAnnotations = annotations;
+	screenshotPreviewOpenOcr = options.openOcr === true;
 	capturePhase = "opening-preview";
 	pendingPreviewSessionId = sessionId;
 	const replacedEditor = screenshotPreviewWindow;
@@ -2529,7 +2549,12 @@ function refreshTrayMenu() {
 
 function usesOverlaySelection() {
 	return (
-		process.platform !== "darwin" || appSettings.macCaptureMode === "overlay"
+		process.platform !== "darwin" ||
+		appSettings.macCaptureMode === "overlay" ||
+		// The native crosshair cannot expose the detected window metadata or host
+		// QuickShot's annotation toolbar. When this workflow is enabled, use the
+		// same frozen-frame overlay so the full interaction stays available.
+		appSettings.overlayDetectedWindowClickCopy
 	);
 }
 
@@ -2613,6 +2638,13 @@ async function setOverlayDoubleClickCopy(enabled: boolean) {
 	await persistAppSettings();
 }
 
+async function setOverlayDetectedWindowClickCopy(enabled: boolean) {
+	if (appSettings.overlayDetectedWindowClickCopy === enabled) return;
+	appSettings = { ...appSettings, overlayDetectedWindowClickCopy: enabled };
+	writeDiagnostic("overlay-detected-window-click-copy-changed", { enabled });
+	await persistAppSettings();
+}
+
 async function setTrayClickCaptures(enabled: boolean) {
 	if (appSettings.trayClickCaptures === enabled) return;
 	appSettings = { ...appSettings, trayClickCaptures: enabled };
@@ -2627,7 +2659,6 @@ async function setOverlayStyledCopy(enabled: boolean) {
 	writeDiagnostic("overlay-styled-copy-changed", { enabled });
 	await persistAppSettings();
 }
-
 async function setSaveDirectory(saveDirectory: string | null) {
 	if (appSettings.saveDirectory === saveDirectory) return;
 	appSettings = { ...appSettings, saveDirectory };
@@ -2915,6 +2946,7 @@ async function settingsState() {
 		saveDirectoryStatus: directoryStatus,
 		macCaptureMode: appSettings.macCaptureMode,
 		overlayDoubleClickCopy: appSettings.overlayDoubleClickCopy,
+		overlayDetectedWindowClickCopy: appSettings.overlayDetectedWindowClickCopy,
 		trayClickCaptures: appSettings.trayClickCaptures,
 		overlayStyledCopy: appSettings.overlayStyledCopy,
 		showEditorMenuEntry: appSettings.showEditorMenuEntry,
@@ -3362,6 +3394,10 @@ async function triggerScreenshot(source = "unknown", options: CaptureOptions = {
 			imageBuffer: frame.buffer,
 			mimeType: frame.mimeType,
 			scroll,
+			detectedWindowClickCopy: appSettings.overlayDetectedWindowClickCopy,
+			doubleClickCopy: appSettings.overlayDoubleClickCopy,
+			styledCopy: appSettings.overlayStyledCopy,
+			stitchCapture: Boolean(stitchTarget && !stitchTarget.isDestroyed()),
 		};
 		regionFrozenFrame = { sessionId, frame };
 		regionSelectorWindow.webContents.send(
@@ -4353,6 +4389,12 @@ function registerIpcHandlers() {
 		return { success: true, state: await settingsState() };
 	});
 
+	ipcMain.handle("settings-set-overlay-detected-window-click-copy", async (event, enabled: unknown) => {
+		if (!isTrustedWindowSender(event, settingsWindow) || typeof enabled !== "boolean") return { success: false };
+		await setOverlayDetectedWindowClickCopy(enabled);
+		return { success: true, state: await settingsState() };
+	});
+
 	ipcMain.handle("settings-set-tray-click-captures", async (event, enabled: unknown) => {
 		if (!isTrustedWindowSender(event, settingsWindow) || typeof enabled !== "boolean") return { success: false };
 		await setTrayClickCaptures(enabled);
@@ -4478,6 +4520,26 @@ function registerIpcHandlers() {
 		return { success: true as const, windows: captureWindows.windows };
 	});
 
+	ipcMain.handle("capture-detected-window", async (event, sessionId: number, windowId: number) => {
+		if (
+			capturePhase !== "selecting-region" ||
+			event.senderFrame !== event.sender.mainFrame ||
+			process.platform !== "darwin" ||
+			DEV_CAPTURE_FILE ||
+			!isTrustedWindowSender(event, regionSelectorWindow) ||
+			!Number.isInteger(sessionId) ||
+			!Number.isInteger(windowId) ||
+			captureWindows?.sessionId !== sessionId ||
+			!captureWindows.windows.some((window) => window.id === windowId) ||
+			sessionId !== activeCaptureSessionId
+		) {
+			return { success: false as const };
+		}
+		const image = await captureMacWindowImage(windowId);
+		if (!image || capturePhase !== "selecting-region" || sessionId !== activeCaptureSessionId) return { success: false as const };
+		return { success: true as const, imageBytes: toIpcPngBytes(image) };
+	});
+
 	ipcMain.handle("cancel-capture-session", (event, sessionId: number) => {
 		if (
 			!isTrustedWindowSender(event, regionSelectorWindow) ||
@@ -4498,17 +4560,22 @@ function registerIpcHandlers() {
 			payload: {
 				sessionId: number;
 				croppedImageBytes?: Uint8Array;
+				requiresBakedImage?: boolean;
 				/** The styled export for clipboard copies, rendered by the overlay. */
 				composedImageBytes?: Uint8Array;
-				action?: "edit" | "copy" | "save" | "pin" | "scroll";
+				action?: "edit" | "ocr" | "copy" | "save" | "pin" | "scroll";
 				windowId?: number;
 				/** With `windowId`: the window in frozen-frame pixels, cropped if the window capture fails. */
 				rect?: { x: number; y: number; width: number; height: number };
+				/** The marks drawn over the selection, for the editor to keep editing. */
+				annotations?: unknown[];
 			},
 		) => {
 			if (
 				!isTrustedWindowSender(event, regionSelectorWindow) ||
 				!payload ||
+				event.senderFrame !== event.sender.mainFrame ||
+				capturePhase !== "selecting-region" ||
 				!Number.isInteger(payload.sessionId) ||
 				payload.sessionId !== activeCaptureSessionId
 			) {
@@ -4535,13 +4602,25 @@ function registerIpcHandlers() {
 			}
 
 			const action = payload.action ?? "edit";
-			if (!["edit", "copy", "save", "pin", "scroll"].includes(action)) {
+			if (!["edit", "ocr", "copy", "save", "pin", "scroll"].includes(action)) {
 				return { success: false, error: "unknown action" };
 			}
 			if (action === "scroll") {
 				return (await startScrollCapture(payload.sessionId, payload.rect))
 					? { success: true }
 					: { success: false, error: "scroll capture unavailable" };
+			}
+
+			const editorAction = action === "edit" || action === "ocr";
+			const hasStitchTarget = Boolean(stitchTarget && !stitchTarget.isDestroyed());
+			const annotations = sanitizeAnnotations(payload.annotations);
+			if (
+				(payload.requiresBakedImage === true && !croppedImageBuffer) ||
+				(payload.annotations !== undefined &&
+					(!editorAction || hasStitchTarget || !Array.isArray(payload.annotations) ||
+						annotations.length !== payload.annotations.length))
+			) {
+				return { success: false, error: "annotations could not be preserved" };
 			}
 
 			// A click on a window captures that window itself instead of the
@@ -4551,6 +4630,7 @@ function registerIpcHandlers() {
 			if (
 				process.platform === "darwin" &&
 				!DEV_CAPTURE_FILE &&
+				!croppedImageBuffer && annotations.length === 0 &&
 				typeof windowId === "number" &&
 				captureWindows?.sessionId === payload.sessionId &&
 				captureWindows.windows.some((window) => window.id === windowId)
@@ -4571,14 +4651,15 @@ function registerIpcHandlers() {
 			if (!croppedImageBuffer) {
 				return { success: false, error: "invalid image data" };
 			}
-			// Copies hand out the styled export the overlay rendered from the same
-			// pixels. A window captured on its own looks different from the frozen
-			// frame, so its composition would wrap the wrong image.
-			const clipboardImageBuffer =
+			// Quick actions hand out the styled export the overlay rendered from the
+			// same pixels, falling back to the baked crop. A window captured on its
+			// own looks different from the frozen frame, so its composition would
+			// wrap the wrong image.
+			const actionImageBuffer =
 				!capturedWindowInstead && composedImageBuffer ? composedImageBuffer : croppedImageBuffer;
-			if (action === "edit") {
+			if (editorAction) {
 				if (deliverStitchPiece(croppedImageBuffer)) return { success: true };
-				if (!openPreviewForImage(croppedImageBuffer)) {
+				if (!openPreviewForImage(croppedImageBuffer, annotations, { openOcr: action === "ocr" })) {
 					return { success: false, error: "preview unavailable" };
 				}
 				overlayAwaitingEditor = true;
@@ -4593,10 +4674,10 @@ function registerIpcHandlers() {
 			writeDiagnostic("region-quick-action", { action });
 			try {
 				if (action === "copy") {
-					clipboard.writeImage(nativeImage.createFromBuffer(clipboardImageBuffer));
+					clipboard.writeImage(nativeImage.createFromBuffer(actionImageBuffer));
 				} else if (action === "save") {
-					await writeQuickSaveScreenshot(croppedImageBuffer);
-				} else if (action === "pin" && !createPinnedScreenshotWindow(croppedImageBuffer)) {
+					await writeQuickSaveScreenshot(actionImageBuffer);
+				} else if (action === "pin" && !createPinnedScreenshotWindow(actionImageBuffer)) {
 					return { success: false, error: "pin-limit" };
 				}
 				if (payload.sessionId === activeCaptureSessionId) cancelActiveCapture(false);
@@ -4666,6 +4747,8 @@ function registerIpcHandlers() {
 			success: true,
 			imageBytes: toIpcPngBytes(screenshotCroppedBuffer),
 			scaleFactor: screenshotCroppedScaleFactor,
+			annotations: screenshotCroppedAnnotations,
+			openOcr: screenshotPreviewOpenOcr,
 		};
 	});
 
@@ -4687,6 +4770,8 @@ function registerIpcHandlers() {
 		activeCaptureSessionId = null;
 		activeCaptureDisplay = null;
 		screenshotCroppedBuffer = null;
+		screenshotCroppedAnnotations = [];
+		screenshotPreviewOpenOcr = false;
 		capturePhase = "idle";
 		writeDiagnostic("preview-ready", { sessionId });
 		scheduleSparePreviewWindow();

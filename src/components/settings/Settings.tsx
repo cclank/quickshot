@@ -33,6 +33,8 @@ const COMMAND_LABELS: Record<KeymapCommand, MessageKey> = {
 	"tool.text": "tool.text",
 	"tool.counter": "tool.counter",
 	"tool.redact": "tool.redact",
+	"tool.magnifier": "tool.magnifier",
+	"tool.spotlight": "tool.spotlight",
 	copy: "action.copyImage",
 	copyAndClose: "action.copyAndClose",
 	quickSave: "action.quickSave",
@@ -608,6 +610,20 @@ export function Settings() {
 							label={t("settings.doubleClickCopy")}
 							onChange={(enabled) =>
 								void api?.setOverlayDoubleClickCopy(enabled).then((result) => result.state && setState(result.state))
+							}
+						/>
+					</Row>
+					<Row
+						label={t("settings.detectedWindowClickCopy")}
+						detail={
+							<p className="mt-1 text-[11.5px] text-[var(--qs-text-3)]">{t("settings.detectedWindowClickCopyHint")}</p>
+						}
+					>
+						<Switch
+							checked={state.overlayDetectedWindowClickCopy}
+							label={t("settings.detectedWindowClickCopy")}
+							onChange={(enabled) =>
+								void api?.setOverlayDetectedWindowClickCopy(enabled).then((result) => result.state && setState(result.state))
 							}
 						/>
 					</Row>

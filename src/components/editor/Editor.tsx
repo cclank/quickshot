@@ -5,6 +5,7 @@ import {
 	parseBackground,
 } from "@/editor/backgrounds";
 import { duplicateAnnotation, translateAnnotation } from "@/editor/annotations";
+import { sanitizeAnnotations } from "@/editor/annotationPayload";
 import { combineCrops, cropAnnotations, normalizeCrop, renderCroppedSource } from "@/editor/crop";
 import {
 	type StyleSettings,
@@ -22,16 +23,18 @@ import {
 import {
 	loadInspectorOpen,
 	loadSavedDefaultStyle,
+	loadStylePresets,
+	normalizeStylePresets,
 	loadStitchSettings,
 	loadStyleSettings,
-	loadTool,
 	loadToolStyle,
 	saveInspectorOpen,
+	saveStylePresets,
 	saveDefaultStyle,
 	saveStitchSettings,
 	saveStyleSettings,
-	saveTool,
 	saveToolStyle,
+	type StylePreset,
 } from "@/editor/persistence";
 import { hasEditorContent, resetEditorDoc, type EditorDoc } from "@/editor/reset";
 import {
@@ -170,28 +173,49 @@ function createPieceId() {
 	return `piece-${Date.now().toString(36)}-${pieceCounter}`;
 }
 
-function createDoc(pieces: StitchPiece[] = []): EditorDoc {
-	return { annotations: [], stitch: { pieces, settings: loadStitchSettings() }, crop: null };
+function createDoc(pieces: StitchPiece[] = [], annotations: Annotation[] = []): EditorDoc {
+	return { annotations, stitch: { pieces, settings: loadStitchSettings() }, crop: null };
 }
 
-async function sourceToPngBlob(source: SourceImage, fallback: Blob | null) {
-	if (source instanceof HTMLImageElement && fallback) return fallback;
-	const canvas = source instanceof HTMLCanvasElement ? source : document.createElement("canvas");
-	if (source instanceof HTMLImageElement) {
-		const size = sourceSize(source);
-		canvas.width = size.width;
-		canvas.height = size.height;
-		canvas.getContext("2d")?.drawImage(source, 0, 0);
+async function sourceToPngBlob(
+	source: SourceImage,
+	fallback: Blob | null,
+	redactions: readonly Annotation[] = [],
+) {
+	if (redactions.length === 0) {
+		if (source instanceof HTMLImageElement && fallback) return fallback;
+		if (source instanceof HTMLCanvasElement) {
+			return new Promise<Blob | null>((resolve) => source.toBlob(resolve, "image/png"));
+		}
 	}
-	return new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+	const canvas = document.createElement("canvas");
+	const { width, height } = sourceSize(source);
+	canvas.width = width;
+	canvas.height = height;
+	const context = canvas.getContext("2d");
+	if (!context) return null;
+	const scratch = document.createElement("canvas");
+	try {
+		context.drawImage(source, 0, 0);
+		drawAnnotations(context, redactions, {
+			source, sourceWidth: width, sourceHeight: height, pixelScale: 1, scratch: () => scratch,
+		});
+		return await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+	} finally {
+		canvas.width = 0;
+		canvas.height = 0;
+		scratch.width = 0;
+		scratch.height = 0;
+	}
 }
 
 export function Editor() {
 	const [unit, setUnit] = useState(1);
 	const [settings, setSettings] = useState<StyleSettings>(loadStyleSettings);
 	const [savedDefault, setSavedDefault] = useState<StyleSettings | null>(loadSavedDefaultStyle);
+	const [stylePresets, setStylePresets] = useState<StylePreset[]>(loadStylePresets);
 	const [toolStyle, setToolStyle] = useState<ToolStyle>(loadToolStyle);
-	const [tool, setToolState] = useState<Tool>(loadTool);
+	const [tool, setToolState] = useState<Tool>("select");
 	const keymap = useKeymap();
 	const [inspectorOpen, setInspectorOpen] = useState(loadInspectorOpen);
 	const [history, setHistory] = useState<History<EditorDoc>>(() => createHistory(createDoc()));
@@ -254,6 +278,10 @@ export function Editor() {
 				if (cancelled) return;
 				sourceBlobRef.current = blob;
 				sourceImageRef.current = decoded;
+				editingRef.current = null;
+				setEditing(null);
+				setSelectedId(null);
+				stageRef.current?.stopPanning();
 				setCropActive(false);
 				setCropDraft(null);
 				// A warm window may have loaded long before this capture; pick up
@@ -261,11 +289,14 @@ export function Editor() {
 				setSettings(loadStyleSettings());
 				setSavedDefault(loadSavedDefaultStyle());
 				setToolStyle(loadToolStyle());
-				setToolState(loadTool());
+				setToolState("select");
 				setInspectorOpen(loadInspectorOpen());
+				setOcrOpen(payload.openOcr === true);
 				const scaleFactor = Number(payload.scaleFactor);
 				setUnit(Number.isFinite(scaleFactor) ? Math.min(4, Math.max(1, scaleFactor)) : 1);
-				setHistory(createHistory(createDoc([{ id: createPieceId(), image: decoded, scale: 1 }])));
+				// Marks drawn in the capture overlay arrive cropped, ready to edit.
+				const incoming = sanitizeAnnotations(payload.annotations);
+				setHistory(createHistory(createDoc([{ id: createPieceId(), image: decoded, scale: 1 }], incoming)));
 			} catch (error) {
 				console.error("QuickShot editor failed to load the capture", error);
 				if (!cancelled) window.close();
@@ -322,7 +353,6 @@ export function Editor() {
 	// ── Preferences ───────────────────────────────────────────────────────────
 	useEffect(() => saveStyleSettings(settings), [settings]);
 	useEffect(() => saveToolStyle(toolStyle), [toolStyle]);
-	useEffect(() => saveTool(tool), [tool]);
 	useEffect(() => saveInspectorOpen(inspectorOpen), [inspectorOpen]);
 
 	useEffect(
@@ -590,6 +620,40 @@ export function Editor() {
 		);
 	}, [showToast, styleDefaults]);
 
+	const updateStylePresets = useCallback((next: StylePreset[]) => {
+		const normalized = normalizeStylePresets(next);
+		setStylePresets(normalized);
+		saveStylePresets(normalized);
+	}, []);
+
+	const createStylePreset = useCallback((inputName: string) => {
+		const name = inputName.trim().replace(/\s+/g, " ").slice(0, 32);
+		if (!name) return;
+		const preset: StylePreset = {
+			id: `preset-${crypto.randomUUID()}`,
+			name,
+			settings,
+		};
+		updateStylePresets([...stylePresets, preset]);
+		showToast("success", t("toast.presetSaved"), name);
+	}, [settings, showToast, stylePresets, updateStylePresets]);
+
+	const applyStylePreset = useCallback((preset: StylePreset) => {
+		setSettings(preset.settings);
+		showToast("success", t("toast.presetApplied"), preset.name);
+	}, [showToast]);
+
+	const renameStylePreset = useCallback((preset: StylePreset, inputName: string) => {
+		const name = inputName.trim().replace(/\s+/g, " ").slice(0, 32);
+		if (!name || name === preset.name) return;
+		updateStylePresets(stylePresets.map((item) => item.id === preset.id ? { ...item, name } : item));
+	}, [stylePresets, updateStylePresets]);
+
+	const deleteStylePreset = useCallback((preset: StylePreset) => {
+		if (!window.confirm(t("inspector.presetDeleteConfirm", { name: preset.name }))) return;
+		updateStylePresets(stylePresets.filter((item) => item.id !== preset.id));
+	}, [stylePresets, updateStylePresets]);
+
 	const renderPng = useCallback(
 		async (purpose: "export" | "pin") => {
 			if (!image || !layout) return null;
@@ -740,7 +804,10 @@ export function Editor() {
 	);
 
 	const extractText = useCallback(async () => {
-		const blob = image ? await sourceToPngBlob(image, image === sourceImageRef.current ? sourceBlobRef.current : null) : null;
+		if (!image) throw new Error(t("ocr.notReady"));
+		const redactions = annotationsRef.current.filter((mark) => mark.kind === "redact");
+		const sourceBlob = image === sourceImageRef.current ? sourceBlobRef.current : null;
+		const blob = await sourceToPngBlob(image, sourceBlob, redactions);
 		if (!blob) throw new Error(t("ocr.notReady"));
 		const result = await window.electronAPI.extractText(await blob.arrayBuffer());
 		if (!result.success) throw new Error(result.error);
@@ -1248,6 +1315,7 @@ export function Editor() {
 				ref={fileInputRef}
 				type="file"
 				accept="image/png,image/jpeg,image/webp,image/gif,image/bmp"
+				multiple
 				hidden
 				onChange={(event) => {
 					const files = Array.from(event.currentTarget.files ?? []);
@@ -1340,6 +1408,7 @@ export function Editor() {
 					</div>
 				)}
 				<TextExtractionPanel
+				key={sessionIdRef.current ?? "empty"}
 					open={ocrOpen}
 					onClose={closeOcr}
 					onExtract={extractText}
@@ -1348,6 +1417,11 @@ export function Editor() {
 				{inspectorOpen && image && !cropActive && (
 					<Inspector
 						settings={settings}
+						presets={stylePresets}
+						onApplyPreset={applyStylePreset}
+						onCreatePreset={createStylePreset}
+						onRenamePreset={renameStylePreset}
+						onDeletePreset={deleteStylePreset}
 						onChange={updateSettings}
 						onWatermarkChange={updateWatermark}
 						outputSize={outputSize}

@@ -46,7 +46,7 @@ type ToolbarProps = {
 	onStitch: () => void;
 	/** Brings the clipboard bitmap in as a stitch piece, or the first image. */
 	onPasteFromClipboard: () => void;
-	/** Picks an image file, converts it to PNG and adds it like a stitch piece. */
+	/** Picks image files and adds them as stitch pieces. */
 	onImportFromFile: () => void;
 	/** Empties the document; with content it asks for confirmation first. */
 	onReset: () => void;
@@ -229,7 +229,7 @@ export const Toolbar = memo(function Toolbar({
 				>
 					<ClipboardPaste size={16} strokeWidth={1.75} />
 				</IconButton>
-				<IconButton label={t("action.importFromFile")} onClick={onImportFromFile}>
+				<IconButton data-quickshot-action="import-image" label={t("action.importFromFile")} onClick={onImportFromFile}>
 					<FolderOpen size={16} strokeWidth={1.75} />
 				</IconButton>
 				<Divider />
