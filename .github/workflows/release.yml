@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15
             script: build:mac
             artifacts: release/*/*.dmg
           - os: windows-latest
