@@ -29,4 +29,4 @@
 - [普通截图](http://localhost:5188/test-fixtures/screenshot-preview.html?windowType=screenshot-preview&sessionId=1&fixtureSource=/test-fixtures/sample-ui.svg&scaleFactor=2)
 - [3 万像素长图](http://localhost:5188/test-fixtures/screenshot-preview.html?windowType=screenshot-preview&sessionId=1&fixtureSource=/test-fixtures/long-grid.svg&scaleFactor=1&style=%7B%22beautify%22%3Afalse%7D)
 
-点击夹具里的“保存到下载”后，可以用“下载导出的 PNG”获取实际生成的图片，检查尺寸与内容。构建和测试命令为 `npm run verify`；OCR 原生工具检查为 `npm run test:ocr-helper`。
+点击夹具里的「快速保存」，再用「下载导出的 PNG」获取实际生成的图片，检查尺寸与内容。构建和测试使用 `npm run verify`，OCR 原生工具使用 `npm run test:ocr-helper`。

@@ -29,7 +29,7 @@ export type AppSettings = {
 	onboardingVersion: number;
 	/** Anonymous launch statistics (see usageStats.ts); off only when set to false in settings.json. */
 	usageStats: boolean;
-	/** When true, double-clicking a released selection only copies it; by default it opens the editor. */
+	/** When true, double-clicking a selection or detected window copies it. */
 	overlayDoubleClickCopy: boolean;
 	/** When true (default), left-clicking the tray icon starts a capture; off leaves the click to the menu. */
 	trayClickCaptures: boolean;
@@ -96,7 +96,7 @@ export function normalizeAppSettings(value: unknown): AppSettings {
 		value && typeof value === "object" ? (value as Record<string, unknown>) : {};
 	return {
 		saveDirectory:
-			typeof input.saveDirectory === "string" && input.saveDirectory.trim().length > 0
+			typeof input.saveDirectory === "string" && path.isAbsolute(input.saveDirectory) && !input.saveDirectory.includes("\0")
 				? input.saveDirectory
 				: DEFAULT_APP_SETTINGS.saveDirectory,
 		macCaptureMode:

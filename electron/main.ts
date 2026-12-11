@@ -1,6 +1,7 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { accessSync, constants as fsConstants, existsSync, rmSync } from "node:fs";
+import { constants as fsConstants, existsSync, rmSync } from "node:fs";
+import { access, stat } from "node:fs/promises";
 import { statSync } from "original-fs";
 import os from "node:os";
 import path from "node:path";
@@ -2544,22 +2545,13 @@ async function setOverlayStyledCopy(enabled: boolean) {
 	writeDiagnostic("overlay-styled-copy-changed", { enabled });
 	await persistAppSettings();
 }
+
 async function setSaveDirectory(saveDirectory: string | null) {
 	if (appSettings.saveDirectory === saveDirectory) return;
 	appSettings = { ...appSettings, saveDirectory };
-	writeDiagnostic("save-directory-changed", { saveDirectory });
+	writeDiagnostic("save-directory-changed", { custom: saveDirectory !== null });
 	await persistAppSettings();
 	notifySettingsWindow();
-}
-
-async function validateSaveDirectory(directory: string): Promise<boolean> {
-	try {
-		if (!statSync(directory).isDirectory()) return false;
-		accessSync(directory, fsConstants.W_OK);
-		return true;
-	} catch {
-		return false;
-	}
 }
 
 /**
@@ -2809,7 +2801,9 @@ function updateTrayItems(): MenuItemConstructorOptions[] {
 
 let settingsWindow: BrowserWindow | null = null;
 
-function settingsState() {
+async function settingsState() {
+	const saveDirectory = appSettings.saveDirectory;
+	const directoryStatus = await saveDirectoryStatus(saveDirectory);
 	const { capture, scrollCapture } = appSettings.shortcuts;
 	return {
 		platform: process.platform,
@@ -2826,9 +2820,9 @@ function settingsState() {
 			enabled: ENABLE_CAPTURE_SHORTCUT,
 		},
 		language: appSettings.language,
-		saveDirectory: appSettings.saveDirectory,
-		effectiveSaveDirectory: effectiveScreenshotDirectory(),
-		saveDirectoryStatus: saveDirectoryStatus(),
+		saveDirectory,
+		effectiveSaveDirectory: saveDirectory ?? app.getPath("downloads"),
+		saveDirectoryStatus: directoryStatus,
 		macCaptureMode: appSettings.macCaptureMode,
 		overlayDoubleClickCopy: appSettings.overlayDoubleClickCopy,
 		trayClickCaptures: appSettings.trayClickCaptures,
@@ -2845,8 +2839,13 @@ function settingsState() {
 }
 
 function notifySettingsWindow() {
-	if (settingsWindow && !settingsWindow.isDestroyed()) {
-		settingsWindow.webContents.send("settings-changed", settingsState());
+	const win = settingsWindow;
+	if (win && !win.isDestroyed()) {
+		void settingsState().then((state) => {
+			if (win === settingsWindow && !win.isDestroyed() && state.saveDirectory === appSettings.saveDirectory) {
+				win.webContents.send("settings-changed", state);
+			}
+		}).catch(() => {});
 	}
 }
 
@@ -3162,11 +3161,11 @@ function effectiveScreenshotDirectory() {
 	return appSettings.saveDirectory ?? app.getPath("downloads");
 }
 
-function saveDirectoryStatus(): "default" | "valid" | "missing" | "unwritable" {
-	if (!appSettings.saveDirectory) return "default";
+async function saveDirectoryStatus(directory: string | null): Promise<"default" | "valid" | "missing" | "unwritable"> {
+	if (!directory) return "default";
 	try {
-		if (!statSync(appSettings.saveDirectory).isDirectory()) return "missing";
-		accessSync(appSettings.saveDirectory, fsConstants.W_OK);
+		if (!(await stat(directory)).isDirectory()) return "missing";
+		await access(directory, fsConstants.W_OK);
 		return "valid";
 	} catch (error) {
 		return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unwritable";
@@ -4198,7 +4197,7 @@ function registerIpcHandlers() {
 			return { success: false };
 		}
 		const result = await setShortcut(kind, value);
-		return { ...result, state: settingsState() };
+		return { ...result, state: await settingsState() };
 	});
 
 	ipcMain.handle("settings-recording", (event, recording: unknown) => {
@@ -4221,60 +4220,64 @@ function registerIpcHandlers() {
 				openSettings("language-changed");
 			}, 50);
 		}
-		return { success: true, state: settingsState() };
+		return { success: true, state: await settingsState() };
 	});
 
 	ipcMain.handle("settings-choose-save-directory", async (event) => {
 		const win = settingsWindow;
 		if (!win || !isTrustedWindowSender(event, win)) return { success: false };
+		const directory = appSettings.saveDirectory;
+		const status = await saveDirectoryStatus(directory);
+		if (win.isDestroyed()) return { success: false, canceled: true };
 		const result = await dialog.showOpenDialog(win, {
 			title: mt("dialog.chooseSaveDirectory"),
-			defaultPath: saveDirectoryStatus() === "missing" ? app.getPath("downloads") : effectiveScreenshotDirectory(),
+			defaultPath: status === "valid" && directory ? directory : app.getPath("downloads"),
 			properties: ["openDirectory"],
 		});
 		if (result.canceled || !result.filePaths[0]) return { success: false, canceled: true };
-		if (!(await validateSaveDirectory(result.filePaths[0]))) {
+		if (await saveDirectoryStatus(result.filePaths[0]) !== "valid") {
 			return { success: false, error: mt("dialog.saveDirectoryInvalid") };
 		}
+		if (win !== settingsWindow || win.isDestroyed()) return { success: false, canceled: true };
 		await setSaveDirectory(result.filePaths[0]);
-		return { success: true, state: settingsState() };
+		return { success: true, state: await settingsState() };
 	});
 
 	ipcMain.handle("settings-reset-save-directory", async (event) => {
 		if (!isTrustedWindowSender(event, settingsWindow)) return { success: false };
 		await setSaveDirectory(null);
-		return { success: true, state: settingsState() };
+		return { success: true, state: await settingsState() };
 	});
 	ipcMain.handle("settings-set-capture-mode", async (event, mode: unknown) => {
 		if (!isTrustedWindowSender(event, settingsWindow) || (mode !== "overlay" && mode !== "system")) {
 			return { success: false };
 		}
 		await setMacCaptureMode(mode);
-		return { success: true, state: settingsState() };
+		return { success: true, state: await settingsState() };
 	});
 
 	ipcMain.handle("settings-set-overlay-double-click-copy", async (event, enabled: unknown) => {
 		if (!isTrustedWindowSender(event, settingsWindow) || typeof enabled !== "boolean") return { success: false };
 		await setOverlayDoubleClickCopy(enabled);
-		return { success: true, state: settingsState() };
+		return { success: true, state: await settingsState() };
 	});
 
 	ipcMain.handle("settings-set-tray-click-captures", async (event, enabled: unknown) => {
 		if (!isTrustedWindowSender(event, settingsWindow) || typeof enabled !== "boolean") return { success: false };
 		await setTrayClickCaptures(enabled);
-		return { success: true, state: settingsState() };
+		return { success: true, state: await settingsState() };
 	});
 
 	ipcMain.handle("settings-set-overlay-styled-copy", async (event, enabled: unknown) => {
 		if (!isTrustedWindowSender(event, settingsWindow) || typeof enabled !== "boolean") return { success: false };
 		await setOverlayStyledCopy(enabled);
-		return { success: true, state: settingsState() };
+		return { success: true, state: await settingsState() };
 	});
 
 	ipcMain.handle("settings-check-update", async (event) => {
 		if (!isTrustedWindowSender(event, settingsWindow) || !updater) return { success: false };
 		await updater.check(true);
-		return { success: true, state: settingsState() };
+		return { success: true, state: await settingsState() };
 	});
 
 	ipcMain.handle("settings-install-update", (event) => {
@@ -4283,11 +4286,11 @@ function registerIpcHandlers() {
 		return { success: true };
 	});
 
-	ipcMain.handle("settings-set-launch-at-login", (event, enabled: unknown) => {
+	ipcMain.handle("settings-set-launch-at-login", async (event, enabled: unknown) => {
 		if (!isTrustedWindowSender(event, settingsWindow) || typeof enabled !== "boolean") return { success: false };
 		app.setLoginItemSettings({ openAtLogin: enabled });
 		refreshTrayMenu();
-		return { success: true, state: settingsState() };
+		return { success: true, state: await settingsState() };
 	});
 
 	ipcMain.handle("onboarding-state", (event) => {

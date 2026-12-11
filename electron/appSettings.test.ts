@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import path from "node:path";
 import { DEFAULT_APP_SETTINGS, normalizeAppSettings } from "./appSettings";
 
 describe("normalizeAppSettings", () => {
@@ -8,11 +9,12 @@ describe("normalizeAppSettings", () => {
 	});
 
 	it("keeps a non-empty custom save directory", () => {
-		expect(normalizeAppSettings({ saveDirectory: "/tmp/quickshot" }).saveDirectory).toBe("/tmp/quickshot");
+		const saveDirectory = path.resolve("quickshot");
+		expect(normalizeAppSettings({ saveDirectory }).saveDirectory).toBe(saveDirectory);
 	});
 
 	it("rejects empty and non-string save directories", () => {
-		for (const saveDirectory of ["", "   ", 42, {}, null]) {
+		for (const saveDirectory of ["", "   ", "quickshot", path.resolve("invalid\0folder"), 42, {}, null]) {
 			expect(normalizeAppSettings({ saveDirectory }).saveDirectory).toBe(null);
 		}
 	});

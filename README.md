@@ -122,7 +122,7 @@ Ten tools, each on a single key: **select, rectangle, ellipse, arrow, line, pen,
 
 ### Share
 
-- Copy to the clipboard, save to Downloads, or Save As.
+- Copy to the clipboard, Quick Save to the default folder, or Save As. Choose the folder in Settings → General. It defaults to Downloads.
 - Pin a capture as a floating, always-on-top reference with adjustable opacity and click-through.
 - Extract text from the capture on-device, with Apple Vision on macOS and Windows OCR on Windows.
 
@@ -146,7 +146,7 @@ In scrolling mode, drag to select an area and release to start capture. If an ar
 | Editor | `Mod+Z` / `Mod+Shift+Z` | Undo / redo |
 | Editor | `Mod+C` | Copy the final image and close the editor (Settings can keep it open) |
 | Editor | `Mod+Enter` | Copy and close, always |
-| Editor | `Mod+S` / `Mod+Shift+S` | Save to Downloads / Save As |
+| Editor | `Mod+S` / `Mod+Shift+S` | Quick Save / Save As |
 | Editor | `Mod+Shift+P` / `Mod+Shift+T` | Pin / extract text |
 | Editor | `Mod+Shift+M` | Smart Redact |
 | Editor | `C` | Crop; Return applies, Esc cancels |
