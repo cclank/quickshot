@@ -235,7 +235,7 @@ WRANGLER=/path/to/wrangler node scripts/publish-update-feed.mjs vX.Y.Z
 
 | 贡献者 | 贡献 |
 | --- | --- |
-| [@wlzh](https://github.com/wlzh) | 图标透明边角（[#4](https://github.com/cclank/quickshot/pull/4)）、选区复制操作与双击选项（[#5](https://github.com/cclank/quickshot/pull/5)）、空闲窗口内存回收（[#6](https://github.com/cclank/quickshot/pull/6)）、本地签名要求修复（[#7](https://github.com/cclank/quickshot/pull/7)）、菜单栏点击截图开关（[#11](https://github.com/cclank/quickshot/pull/11)）、多显示器截图定位（[#12](https://github.com/cclank/quickshot/pull/12)）、快速复制带样式（[#13](https://github.com/cclank/quickshot/pull/13)）。 |
+| [@wlzh](https://github.com/wlzh) | 图标透明边角（[#4](https://github.com/cclank/quickshot/pull/4)）、选区复制操作与双击选项（[#5](https://github.com/cclank/quickshot/pull/5)）、空闲窗口内存回收（[#6](https://github.com/cclank/quickshot/pull/6)）、本地签名要求修复（[#7](https://github.com/cclank/quickshot/pull/7)）、菜单栏点击截图开关（[#11](https://github.com/cclank/quickshot/pull/11)）、多显示器截图定位（[#12](https://github.com/cclank/quickshot/pull/12)）、快速复制带样式（[#13](https://github.com/cclank/quickshot/pull/13)）、编辑器工具（[#16](https://github.com/cclank/quickshot/pull/16)）、选区工具栏（[#21](https://github.com/cclank/quickshot/pull/21)）、图片导入（[#24](https://github.com/cclank/quickshot/pull/24)）、设置兼容（[#20](https://github.com/cclank/quickshot/pull/20)）。 |
 | [@dcn-autotest-team](https://github.com/dcn-autotest-team) | 修复非整数显示缩放下的截图尺寸取整（[#3](https://github.com/cclank/quickshot/pull/3)）。 |
 
 ## 项目来源与壁纸声明

@@ -156,7 +156,14 @@ export function normalizeAppSettings(value: unknown): AppSettings {
 export async function readAppSettings(directory: string): Promise<AppSettings> {
 	try {
 		const raw = await readFile(path.join(directory, "settings.json"), "utf8");
-		return normalizeAppSettings(JSON.parse(raw));
+		const parsed: unknown = JSON.parse(raw);
+		const settings = normalizeAppSettings(parsed);
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return settings;
+		// Keep newer top-level settings when this build writes the file back.
+		// Object rest and spread copy data properties without invoking setters.
+		const { __proto__: _legacyPrototype, constructor: _constructor, prototype: _prototype, ...extra } =
+			parsed as Record<string, unknown>;
+		return { ...extra, ...settings };
 	} catch {
 		return { ...DEFAULT_APP_SETTINGS };
 	}
