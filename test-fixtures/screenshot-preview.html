@@ -128,6 +128,7 @@
 				lastQuickSaveByteLength: 0,
 				lastQuickSaveWidth: 0,
 				lastQuickSaveHeight: 0,
+				importCallCount: 0,
 			};
 			document.documentElement.dataset.previewFixtureReady = "true";
 			document.documentElement.dataset.pinCallCount = "0";
@@ -225,6 +226,15 @@
 				},
 				copyTextToClipboard: async () => ({ success: true }),
 				copyToClipboard: async () => ({ success: true }),
+				pasteEditorImage: async () => {
+					window.__quickshotPreviewFixture.importCallCount += 1;
+					const data = new DataTransfer();
+					if (!fixtureParameters.has("emptyClipboard")) {
+						data.items.add(new File([await getScreenshotBytes()], "sample.png", { type: "image/png" }));
+					}
+					document.activeElement.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
+					return { success: true };
+				},
 				pinScreenshot: async (pngData) => {
 					const bytes = new Uint8Array(pngData);
 					window.__quickshotPreviewFixture.pinCallCount += 1;

@@ -1741,6 +1741,7 @@ function createPreviewWindow(display: Display | null): BrowserWindow {
 			preload: path.join(__dirname, "preload.mjs"),
 			nodeIntegration: false,
 			contextIsolation: true,
+			sandbox: true,
 			webSecurity: true,
 			allowRunningInsecureContent: false,
 			webviewTag: false,
@@ -2310,6 +2311,79 @@ function openPreviewForImage(imageBuffer: Buffer): boolean {
 	return true;
 }
 
+/**
+ * Opens the editor with no image yet: its paste and import actions bring the
+ * first picture in. Without a capture session the renderer keeps the window
+ * open on its empty state, so nothing here waits for a session handshake.
+ */
+function openEmptyEditor() {
+	if (capturePhase !== "idle") return;
+	clearIdleRecycleTimer();
+	const warmWindow = takeSparePreviewWindow();
+	let previewWindow: BrowserWindow;
+	try {
+		previewWindow = warmWindow ?? createPreviewWindow(getCaptureDisplay());
+	} catch (error) {
+		writeDiagnostic("empty-editor-create-failed", {
+			error: serializeError(error),
+		});
+		return;
+	}
+	previewWindow.on("closed", () => {
+		if (screenshotPreviewWindow === previewWindow) {
+			abortActiveOcr("preview-closed");
+			screenshotPreviewWindow = null;
+		}
+	});
+	previewWindow.webContents.on("did-fail-load", (_event, _code, _description, _url, isMainFrame) => {
+		if (isMainFrame && !previewWindow.isDestroyed()) {
+			writeDiagnostic("preview-load-failed", {
+				empty: true,
+				code: _code,
+				description: _description,
+			});
+			previewWindow.destroy();
+		}
+	});
+	previewWindow.webContents.on("render-process-gone", () => {
+		writeDiagnostic("preview-render-process-gone", { empty: true });
+		if (!previewWindow.isDestroyed()) previewWindow.destroy();
+	});
+	previewWindow.on("unresponsive", () => {
+		writeDiagnostic("preview-unresponsive", { empty: true });
+		if (!previewWindow.isDestroyed()) previewWindow.destroy();
+	});
+
+	screenshotPreviewWindow = previewWindow;
+	const present = () => {
+		if (previewWindow !== screenshotPreviewWindow || previewWindow.isDestroyed() || capturePhase !== "idle") return;
+		presentPreviewWindow(previewWindow);
+		// Use the same paste event as the keyboard shortcut, so the editor
+		// receives the bitmap without converting it in the main process.
+		previewWindow.webContents.paste();
+	};
+	if (warmWindow) {
+		present();
+	} else {
+		previewWindow.once("ready-to-show", present);
+		loadWindow(previewWindow, "screenshot-preview");
+	}
+	writeDiagnostic("empty-editor-created", { warm: Boolean(warmWindow) });
+}
+
+/** The tray's Main Editor entry: reuse the open editor, else the clipboard image, else an empty editor. */
+function openMainEditor(reason: string) {
+	if (capturePhase !== "idle") {
+		writeDiagnostic("main-editor-open-skipped", { reason, phase: capturePhase });
+		return;
+	}
+	if (screenshotPreviewWindow && !screenshotPreviewWindow.isDestroyed()) {
+		presentPreviewWindow(screenshotPreviewWindow);
+		return;
+	}
+	openEmptyEditor();
+}
+
 function refreshTrayMenu() {
 	if (!tray) return;
 
@@ -2333,6 +2407,14 @@ function refreshTrayMenu() {
 						accelerator: appSettings.shortcuts.scrollCapture ?? undefined,
 						registerAccelerator: false,
 						click: () => requestCaptureFromUser("tray-scroll", { scroll: true }),
+					},
+				]
+			: []),
+		...(appSettings.showEditorMenuEntry
+			? [
+					{
+						label: mt("tray.mainEditor"),
+						click: () => void openMainEditor("tray-menu"),
 					},
 				]
 			: []),
@@ -2552,6 +2634,14 @@ async function setSaveDirectory(saveDirectory: string | null) {
 	writeDiagnostic("save-directory-changed", { custom: saveDirectory !== null });
 	await persistAppSettings();
 	notifySettingsWindow();
+}
+
+async function setEditorMenuEntry(enabled: boolean) {
+	if (appSettings.showEditorMenuEntry === enabled) return;
+	appSettings = { ...appSettings, showEditorMenuEntry: enabled };
+	refreshTrayMenu();
+	writeDiagnostic("editor-menu-entry-changed", { enabled });
+	await persistAppSettings();
 }
 
 /**
@@ -2827,6 +2917,7 @@ async function settingsState() {
 		overlayDoubleClickCopy: appSettings.overlayDoubleClickCopy,
 		trayClickCaptures: appSettings.trayClickCaptures,
 		overlayStyledCopy: appSettings.overlayStyledCopy,
+		showEditorMenuEntry: appSettings.showEditorMenuEntry,
 		launchAtLogin: app.getLoginItemSettings().openAtLogin,
 		launchAtLoginAvailable: app.isPackaged && process.platform !== "linux",
 		update: {
@@ -4274,6 +4365,12 @@ function registerIpcHandlers() {
 		return { success: true, state: await settingsState() };
 	});
 
+	ipcMain.handle("settings-set-editor-menu-entry", async (event, enabled: unknown) => {
+		if (!isTrustedWindowSender(event, settingsWindow) || typeof enabled !== "boolean") return { success: false };
+		await setEditorMenuEntry(enabled);
+		return { success: true, state: await settingsState() };
+	});
+
 	ipcMain.handle("settings-check-update", async (event) => {
 		if (!isTrustedWindowSender(event, settingsWindow) || !updater) return { success: false };
 		await updater.check(true);
@@ -4652,6 +4749,19 @@ function registerIpcHandlers() {
 			}
 		},
 	);
+
+	ipcMain.handle("editor-paste-image", (event) => {
+		if (
+			!isTrustedWindowSender(event, screenshotPreviewWindow) ||
+			event.senderFrame !== event.sender.mainFrame ||
+			!screenshotPreviewWindow?.isFocused() ||
+			capturePhase !== "idle"
+		) {
+			return { success: false };
+		}
+		event.sender.paste();
+		return { success: true };
+	});
 
 	ipcMain.handle(
 		"pin-screenshot",

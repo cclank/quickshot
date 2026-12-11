@@ -1,3 +1,7 @@
+import { MAX_PNG_DIMENSION, MAX_PNG_PIXELS } from "../src/lib/imageLimits";
+
+export { MAX_CAPTURE_PNG_BYTES, MAX_PNG_DIMENSION, MAX_PNG_PIXELS } from "../src/lib/imageLimits";
+
 const PNG_SIGNATURE = Buffer.from([
 	0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
 ]);
@@ -10,11 +14,6 @@ const PNG_IHDR_END_OFFSET =
 	PNG_IHDR_DATA_LENGTH +
 	4;
 
-// Long scrolling captures reach 30,000 pixels; Chromium's canvases stop
-// at 32,767 a side, and the editor exports at most 120 million pixels.
-export const MAX_PNG_DIMENSION = 32_000;
-export const MAX_PNG_PIXELS = 120_000_000;
-export const MAX_CAPTURE_PNG_BYTES = 160 * 1024 * 1024;
 export const MAX_EXPORT_PNG_BYTES = 192 * 1024 * 1024;
 
 export interface PngDimensions {

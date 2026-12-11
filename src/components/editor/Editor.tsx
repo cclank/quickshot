@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
 	GRADIENT_PRESETS,
 	WALLPAPERS,
@@ -33,6 +33,7 @@ import {
 	saveTool,
 	saveToolStyle,
 } from "@/editor/persistence";
+import { hasEditorContent, resetEditorDoc, type EditorDoc } from "@/editor/reset";
 import {
 	DEFAULT_TOOL_STYLE,
 	REDACT_STRENGTHS,
@@ -45,6 +46,7 @@ import { type AnnotationRenderEnv, drawAnnotations } from "@/editor/renderAnnota
 import { drawBackground, renderComposition } from "@/editor/renderComposition";
 import { applyStyleToAnnotation, styleFromAnnotation } from "@/editor/styleMapping";
 import type { Annotation, AnnotationKind, Rect, Tool } from "@/editor/types";
+import { ClipboardPaste, FolderOpen, Images } from "lucide-react";
 import { getAssetPath } from "@/lib/assetPath";
 import { resolveStyleDefaults } from "@/editor/styleDefaults";
 import { type StitchSettings, remapAnnotations } from "@/editor/stitch";
@@ -65,6 +67,7 @@ import { type MessageKey, t } from "@/lib/i18n";
 import { type KeymapCommand, commandFor, useKeymap } from "@/lib/keymap";
 import { SUPPORTS_OCR, isModKey } from "@/lib/platform";
 import { createPngBlob } from "@/lib/pngBytes";
+import { MAX_CAPTURE_PNG_BYTES, MAX_PNG_DIMENSION, MAX_PNG_PIXELS } from "@/lib/imageLimits";
 import { TextExtractionPanel } from "../screenshot/TextExtractionPanel";
 import { ContextBar } from "./ContextBar";
 import { Inspector } from "./Inspector";
@@ -161,17 +164,14 @@ function mergeEditing(annotations: Annotation[], editing: EditingText | null) {
 	return annotations.map((item) => (item.id === editing.annotation.id ? editing.annotation : item));
 }
 
-/** Crops, marks and stitches form one undo history; source pixels stay intact. */
-type EditorDoc = { annotations: Annotation[]; stitch: Stitch; crop: Rect | null };
-
-function createDoc(pieces: StitchPiece[] = []): EditorDoc {
-	return { annotations: [], stitch: { pieces, settings: loadStitchSettings() }, crop: null };
-}
-
 let pieceCounter = 0;
 function createPieceId() {
 	pieceCounter += 1;
 	return `piece-${Date.now().toString(36)}-${pieceCounter}`;
+}
+
+function createDoc(pieces: StitchPiece[] = []): EditorDoc {
+	return { annotations: [], stitch: { pieces, settings: loadStitchSettings() }, crop: null };
 }
 
 async function sourceToPngBlob(source: SourceImage, fallback: Blob | null) {
@@ -842,6 +842,98 @@ export function Editor() {
 		[cancelCrop, commitStitch, finishText, unit],
 	);
 
+	// Picker, clipboard and drag-and-drop all import through the renderer.
+	const fileInputRef = useRef<HTMLInputElement>(null);
+	const importingRef = useRef(false);
+	const pasteTimerRef = useRef<number | null>(null);
+	const importGenerationRef = useRef(0);
+	const clearPasteRequest = useCallback(() => {
+		if (pasteTimerRef.current === null) return false;
+		window.clearTimeout(pasteTimerRef.current);
+		pasteTimerRef.current = null;
+		return true;
+	}, []);
+
+	const addImportedFiles = useCallback(async (files: File[], failure: MessageKey) => {
+		if (importingRef.current) return;
+		importingRef.current = true;
+		const sessionId = sessionIdRef.current;
+		const generation = importGenerationRef.current;
+		try {
+			for (const file of files) {
+				if (file.size === 0) {
+					showToast("error", t(failure), t("toast.importUnreadable"));
+					continue;
+				}
+				if (file.size > MAX_CAPTURE_PNG_BYTES) {
+					showToast("error", t(failure), t("toast.importUnsupported"));
+					continue;
+				}
+				const url = URL.createObjectURL(file);
+				try {
+					const decoded = await decodeImageData(url);
+					if (sessionIdRef.current !== sessionId || importGenerationRef.current !== generation) return;
+					const { naturalWidth: width, naturalHeight: height } = decoded;
+					if (width > MAX_PNG_DIMENSION || height > MAX_PNG_DIMENSION || width * height > MAX_PNG_PIXELS) {
+						showToast("error", t(failure), t("toast.importUnsupported"));
+						continue;
+					}
+					addPiece(decoded, unit);
+				} catch {
+					showToast("error", t(failure), t("toast.importUnreadable"));
+				} finally {
+					URL.revokeObjectURL(url);
+				}
+			}
+		} finally {
+			importingRef.current = false;
+		}
+	}, [addPiece, showToast, unit]);
+
+	const pasteFromClipboard = useCallback(() => {
+		if (importingRef.current || pasteTimerRef.current !== null) return;
+		finishText();
+		if (isEditableTarget(document.activeElement)) (document.activeElement as HTMLElement).blur();
+		const fail = (detail: MessageKey) => {
+			if (clearPasteRequest()) showToast("error", t("toast.pasteFailed"), t(detail));
+		};
+		pasteTimerRef.current = window.setTimeout(() => fail("toast.importClipboardEmpty"), 1500);
+		void window.electronAPI.pasteEditorImage().then((result) => {
+			if (!result.success) fail("toast.retry");
+		}).catch(() => fail("toast.retry"));
+	}, [clearPasteRequest, finishText, showToast]);
+
+	const importFromFile = useCallback(() => fileInputRef.current?.click(), []);
+
+	// ── Reset ─────────────────────────────────────────────────────────────────
+	// One click empties the document and returns to the empty editor. The reset
+	// joins the undo history, so ⌘Z brings everything back; the confirmation
+	// dialog only guards the click, not the undo.
+	const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+
+	const resetDocument = useCallback(() => {
+		importGenerationRef.current += 1;
+		clearPasteRequest();
+		finishText();
+		cancelCrop();
+		setSelectedId(null);
+		setOcrOpen(false);
+		const nextDoc = resetEditorDoc(docRef.current);
+		docRef.current = nextDoc;
+		editableStitchRef.current = nextDoc.stitch;
+		setHistory((history) => pushHistory(history, nextDoc));
+	}, [cancelCrop, clearPasteRequest, finishText]);
+
+	const requestReset = useCallback(() => {
+		if (hasEditorContent(docRef.current)) setConfirmResetOpen(true);
+		else resetDocument();
+	}, [resetDocument]);
+
+	const confirmReset = useCallback(() => {
+		setConfirmResetOpen(false);
+		resetDocument();
+	}, [resetDocument]);
+
 	const movePiece = useCallback(
 		(id: string, delta: -1 | 1) => {
 			const current = editableStitchRef.current;
@@ -902,27 +994,24 @@ export function Editor() {
 		return () => unsubscribe?.();
 	}, [addPiece, showToast, unit]);
 
-	// Images pasted or dropped onto the editor are stitched in too.
-	useEffect(() => {
-		if (!image) return;
-		const addFiles = async (files: File[]) => {
-			for (const file of files) {
-				const url = URL.createObjectURL(file);
-				try {
-					addPiece(await decodeImageData(url), unit);
-				} catch {
-					URL.revokeObjectURL(url);
-				}
-			}
-		};
+	// Install the listener before painting a fresh editor so its first native
+	// paste can load a clipboard image when opened from the tray.
+	useLayoutEffect(() => {
 		const imageFiles = (list: FileList | undefined | null) =>
 			[...(list ?? [])].filter((file) => file.type.startsWith("image/"));
 		const handlePaste = (event: ClipboardEvent) => {
 			if (isEditableTarget(event.target) || editingRef.current) return;
-			const files = imageFiles(event.clipboardData?.files);
-			if (files.length === 0) return;
+			const requested = clearPasteRequest();
+			let files = imageFiles(event.clipboardData?.files);
+			if (files.length === 0) {
+				files = [...(event.clipboardData?.items ?? [])]
+					.filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+					.map((item) => item.getAsFile())
+					.filter((file): file is File => file !== null);
+			}
 			event.preventDefault();
-			void addFiles(files);
+			if (files.length > 0) void addImportedFiles(files, "toast.pasteFailed");
+			else if (requested) showToast("error", t("toast.pasteFailed"), t("toast.importClipboardEmpty"));
 		};
 		const handleDragOver = (event: DragEvent) => {
 			if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
@@ -930,7 +1019,7 @@ export function Editor() {
 		const handleDrop = (event: DragEvent) => {
 			event.preventDefault();
 			const files = imageFiles(event.dataTransfer?.files);
-			if (files.length > 0) void addFiles(files);
+			if (files.length > 0) void addImportedFiles(files, "toast.importFailed");
 		};
 		window.addEventListener("paste", handlePaste);
 		window.addEventListener("dragover", handleDragOver);
@@ -940,7 +1029,12 @@ export function Editor() {
 			window.removeEventListener("dragover", handleDragOver);
 			window.removeEventListener("drop", handleDrop);
 		};
-	}, [addPiece, image, unit]);
+	}, [addImportedFiles, clearPasteRequest, showToast]);
+
+	useEffect(() => () => {
+		clearPasteRequest();
+		importGenerationRef.current += 1;
+	}, [clearPasteRequest]);
 
 	// ── Keyboard ──────────────────────────────────────────────────────────────
 	useEffect(() => {
@@ -955,12 +1049,15 @@ export function Editor() {
 					return;
 				}
 				event.preventDefault();
-				if (cropActive) cancelCrop();
+				if (confirmResetOpen) setConfirmResetOpen(false);
+				else if (cropActive) cancelCrop();
 				else if (ocrOpen) setOcrOpen(false);
 				else if (selectedId) setSelectedId(null);
 				else window.close();
 				return;
 			}
+			// The reset confirmation owns the keyboard until it is answered.
+			if (confirmResetOpen) return;
 			if (isEditableTarget(event.target)) return;
 			if (cropActive && event.key === "Enter" && !mod) {
 				event.preventDefault();
@@ -1093,6 +1190,7 @@ export function Editor() {
 		cancelCrop,
 		captureForStitch,
 		commit,
+		confirmResetOpen,
 		copyCloses,
 		copyImage,
 		cropActive,
@@ -1146,6 +1244,17 @@ export function Editor() {
 
 	return (
 		<div className="relative flex h-screen flex-col overflow-hidden bg-[var(--qs-bg)] text-[var(--qs-text)] select-none">
+			<input
+				ref={fileInputRef}
+				type="file"
+				accept="image/png,image/jpeg,image/webp,image/gif,image/bmp"
+				hidden
+				onChange={(event) => {
+					const files = Array.from(event.currentTarget.files ?? []);
+					event.currentTarget.value = "";
+					void addImportedFiles(files, "toast.importFailed");
+				}}
+			/>
 			<Toolbar
 				tool={tool}
 				onToolChange={setTool}
@@ -1165,11 +1274,14 @@ export function Editor() {
 				inspectorOpen={inspectorOpen}
 				onToggleInspector={toggleInspector}
 				onStitch={() => void captureForStitch()}
+				onPasteFromClipboard={pasteFromClipboard}
+				onImportFromFile={importFromFile}
+				onReset={requestReset}
 				styleBar={styleBarFloats ? null : contextBar}
 				styleBarProbes={styleBarProbes}
 				onStyleBarModeChange={setStyleBarMode}
 			/>
-			<div className="flex min-h-0 flex-1">
+			<div className="relative flex min-h-0 flex-1">
 				<Stage
 					ref={stageRef}
 					image={image}
@@ -1198,13 +1310,42 @@ export function Editor() {
 				>
 					{styleBarFloats && contextBar}
 				</Stage>
+				{!image && (
+					<div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-6">
+						<div className="qs-no-drag pointer-events-auto flex w-full max-w-sm flex-col items-center gap-4 rounded-[16px] border border-[var(--qs-border)] bg-[var(--qs-panel-raised)] px-8 py-7 text-center shadow-[0_8px_28px_rgba(0,0,0,0.18)]">
+							<Images size={36} strokeWidth={1.5} className="text-[var(--qs-text-3)]" />
+							<div>
+								<p className="text-[15px] font-semibold">{t("empty.title")}</p>
+								<p className="mt-1.5 text-[12px] leading-[1.5] text-[var(--qs-text-3)]">{t("empty.hint")}</p>
+							</div>
+							<div className="flex items-center gap-2">
+								<button
+									type="button"
+									onClick={pasteFromClipboard}
+									className="flex h-9 items-center gap-2 rounded-[9px] bg-[var(--qs-primary)] px-4 text-[13px] font-semibold text-[var(--qs-primary-text)] shadow-[0_1px_2px_rgba(0,0,0,0.16)] transition-[background-color] duration-100 hover:bg-[var(--qs-primary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--qs-select)]"
+								>
+									<ClipboardPaste size={15} strokeWidth={2} />
+									{t("empty.paste")}
+								</button>
+								<button
+									type="button"
+									onClick={importFromFile}
+									className="flex h-9 items-center gap-2 rounded-[9px] border border-[var(--qs-border)] bg-[var(--qs-field)] px-4 text-[13px] font-medium text-[var(--qs-text)] transition-colors hover:border-[var(--qs-border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--qs-select)]"
+								>
+									<FolderOpen size={15} strokeWidth={1.75} />
+									{t("empty.import")}
+								</button>
+							</div>
+						</div>
+					</div>
+				)}
 				<TextExtractionPanel
 					open={ocrOpen}
 					onClose={closeOcr}
 					onExtract={extractText}
 					onCopyText={copyText}
 				/>
-				{inspectorOpen && !cropActive && (
+				{inspectorOpen && image && !cropActive && (
 					<Inspector
 						settings={settings}
 						onChange={updateSettings}
@@ -1233,6 +1374,40 @@ export function Editor() {
 				)}
 			</div>
 			{toast && <Toast toast={toast} />}
+			{confirmResetOpen && (
+				<div
+					className="absolute inset-0 z-40 flex items-center justify-center bg-black/40 px-6"
+					onClick={() => setConfirmResetOpen(false)}
+				>
+					<div
+						role="alertdialog"
+						aria-modal="true"
+						aria-label={t("reset.title")}
+						className="qs-no-drag w-full max-w-sm rounded-[16px] border border-[var(--qs-border)] bg-[var(--qs-panel-raised)] px-6 py-5 shadow-[0_12px_36px_rgba(0,0,0,0.3)]"
+						onClick={(event) => event.stopPropagation()}
+					>
+						<p className="text-[15px] font-semibold">{t("reset.title")}</p>
+						<p className="mt-1.5 text-[12px] leading-[1.5] text-[var(--qs-text-3)]">{t("reset.detail")}</p>
+						<div className="mt-4 flex items-center justify-end gap-2">
+							<button
+								type="button"
+								onClick={() => setConfirmResetOpen(false)}
+								className="flex h-8 items-center rounded-[8px] border border-[var(--qs-border)] bg-[var(--qs-field)] px-3.5 text-[12px] font-medium text-[var(--qs-text)] transition-colors hover:border-[var(--qs-border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--qs-select)]"
+							>
+								{t("reset.cancel")}
+							</button>
+							<button
+								type="button"
+								autoFocus
+								onClick={confirmReset}
+								className="flex h-8 items-center rounded-[8px] bg-[var(--qs-danger)] px-3.5 text-[12px] font-semibold text-white transition-opacity duration-100 hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--qs-select)]"
+							>
+								{t("reset.confirm")}
+							</button>
+						</div>
+					</div>
+				</div>
+			)}
 		</div>
 	);
 }

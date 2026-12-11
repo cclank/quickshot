@@ -35,6 +35,8 @@ export type AppSettings = {
 	trayClickCaptures: boolean;
 	/** When true (default), quick copies render the saved style template; off copies the bare capture. */
 	overlayStyledCopy: boolean;
+	/** When true, the tray menu gains a Main Editor item that opens the editor on demand. */
+	showEditorMenuEntry: boolean;
 	/** Random UUID v4 created on the first report; identifies an installation, not a person. */
 	installationId: string | null;
 	shortcuts: ShortcutSettings;
@@ -59,6 +61,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 	trayClickCaptures: true,
 	// Quick copies hand over the styled export so pastes never need the editor.
 	overlayStyledCopy: true,
+	// The tray menu stays capture-only until the main editor is asked for.
+	showEditorMenuEntry: false,
 	installationId: null,
 	shortcuts: {
 		capture: DEFAULT_CAPTURE_ACCELERATOR,
@@ -126,6 +130,10 @@ export function normalizeAppSettings(value: unknown): AppSettings {
 			typeof input.overlayStyledCopy === "boolean"
 				? input.overlayStyledCopy
 				: DEFAULT_APP_SETTINGS.overlayStyledCopy,
+		showEditorMenuEntry:
+			typeof input.showEditorMenuEntry === "boolean"
+				? input.showEditorMenuEntry
+				: DEFAULT_APP_SETTINGS.showEditorMenuEntry,
 		installationId: isInstallationId(input.installationId)
 			? input.installationId.toLowerCase()
 			: DEFAULT_APP_SETTINGS.installationId,

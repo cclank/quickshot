@@ -42,6 +42,7 @@ interface SettingsState {
 	overlayDoubleClickCopy: boolean;
 	trayClickCaptures: boolean;
 	overlayStyledCopy: boolean;
+	showEditorMenuEntry: boolean;
 	launchAtLogin: boolean;
 	launchAtLoginAvailable: boolean;
 	update: {
@@ -150,6 +151,8 @@ interface Window {
 		copyToClipboard: (
 			pngData: Uint8Array,
 		) => Promise<{ success: boolean; error?: string }>;
+		/** Sends a native paste event to the current editor. */
+		pasteEditorImage: () => Promise<{ success: boolean }>;
 		pinScreenshot: (
 			pngData: ArrayBuffer | Uint8Array,
 		) => Promise<
@@ -282,6 +285,7 @@ interface Window {
 			setOverlayDoubleClickCopy: (enabled: boolean) => Promise<{ success: boolean; state?: SettingsState }>;
 			setTrayClickCaptures: (enabled: boolean) => Promise<{ success: boolean; state?: SettingsState }>;
 			setOverlayStyledCopy: (enabled: boolean) => Promise<{ success: boolean; state?: SettingsState }>;
+			setEditorMenuEntry: (enabled: boolean) => Promise<{ success: boolean; state?: SettingsState }>;
 			setLaunchAtLogin: (enabled: boolean) => Promise<{ success: boolean; state?: SettingsState }>;
 			checkUpdate: () => Promise<{ success: boolean; state?: SettingsState }>;
 			installUpdate: () => Promise<{ success: boolean }>;
