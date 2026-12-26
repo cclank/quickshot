@@ -238,6 +238,16 @@ WRANGLER=/path/to/wrangler node scripts/publish-update-feed.mjs vX.Y.Z
 | [@wlzh](https://github.com/wlzh) | 图标透明边角（[#4](https://github.com/cclank/quickshot/pull/4)）、选区复制操作与双击选项（[#5](https://github.com/cclank/quickshot/pull/5)）、空闲窗口内存回收（[#6](https://github.com/cclank/quickshot/pull/6)）、本地签名要求修复（[#7](https://github.com/cclank/quickshot/pull/7)）、菜单栏点击截图开关（[#11](https://github.com/cclank/quickshot/pull/11)）、多显示器截图定位（[#12](https://github.com/cclank/quickshot/pull/12)）、快速复制带样式（[#13](https://github.com/cclank/quickshot/pull/13)）、编辑器工具（[#16](https://github.com/cclank/quickshot/pull/16)）、选区工具栏（[#21](https://github.com/cclank/quickshot/pull/21)）、图片导入（[#24](https://github.com/cclank/quickshot/pull/24)）、设置兼容（[#20](https://github.com/cclank/quickshot/pull/20)）。 |
 | [@dcn-autotest-team](https://github.com/dcn-autotest-team) | 修复非整数显示缩放下的截图尺寸取整（[#3](https://github.com/cclank/quickshot/pull/3)）。 |
 
+## Star History
+
+<a href="https://www.star-history.com/?repos=cclank%2Fquickshot&amp;type=date&amp;legend=top-left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=cclank/quickshot&amp;type=date&amp;theme=dark&amp;legend=top-left" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=cclank/quickshot&amp;type=date&amp;legend=top-left" />
+    <img alt="cclank/quickshot 的 Star 增长曲线" src="https://api.star-history.com/chart?repos=cclank/quickshot&amp;type=date&amp;legend=top-left" />
+  </picture>
+</a>
+
 ## 项目来源与壁纸声明
 
 QuickShot 的早期实现由 OpenScreen 的截图相关工作发展而来。当前资源加载逻辑和界面构建配置已针对 QuickShot 重新实现与整理。我们保留项目来源记录，感谢 OpenScreen 原作者 Siddharth Vaddem，并在 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 中保留原代码的版权声明和 MIT 许可全文。

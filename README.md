@@ -267,6 +267,16 @@ Thank you to the contributors who help improve QuickShot.
 | [@wlzh](https://github.com/wlzh) | Transparent icon corners ([#4](https://github.com/cclank/quickshot/pull/4)), capture overlay copy actions and a double-click setting ([#5](https://github.com/cclank/quickshot/pull/5)), idle window recycling ([#6](https://github.com/cclank/quickshot/pull/6)), stable local signing requirements ([#7](https://github.com/cclank/quickshot/pull/7)), a tray-click capture setting ([#11](https://github.com/cclank/quickshot/pull/11)), multi-display capture placement ([#12](https://github.com/cclank/quickshot/pull/12)), styled quick copies ([#13](https://github.com/cclank/quickshot/pull/13)), editor tools ([#16](https://github.com/cclank/quickshot/pull/16)), the capture toolbar ([#21](https://github.com/cclank/quickshot/pull/21)), image import ([#24](https://github.com/cclank/quickshot/pull/24)), and settings compatibility ([#20](https://github.com/cclank/quickshot/pull/20)). |
 | [@dcn-autotest-team](https://github.com/dcn-autotest-team) | Capture size rounding for fractional display scale factors ([#3](https://github.com/cclank/quickshot/pull/3)). |
 
+## Star History
+
+<a href="https://www.star-history.com/?repos=cclank%2Fquickshot&amp;type=date&amp;legend=top-left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=cclank/quickshot&amp;type=date&amp;theme=dark&amp;legend=top-left" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=cclank/quickshot&amp;type=date&amp;legend=top-left" />
+    <img alt="Star History for cclank/quickshot" src="https://api.star-history.com/chart?repos=cclank/quickshot&amp;type=date&amp;legend=top-left" />
+  </picture>
+</a>
+
 ## Project origins and wallpaper notice
 
 QuickShot's early implementation grew out of OpenScreen's screenshot work. The current resource loader and renderer build configuration have been reworked for QuickShot. We acknowledge the project's origins and thank OpenScreen's author, Siddharth Vaddem; the original code copyright and MIT terms are preserved in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
